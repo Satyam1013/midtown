@@ -51,8 +51,30 @@ export class CreateOnlineOrderDto {
   status?: OnlineOrderStatus;
 }
 
-export class SetOnlineOrderStatusDto {
-  @IsEnum(OnlineOrderStatus)
-  @ApiProperty({ enum: OnlineOrderStatus })
-  status: OnlineOrderStatus;
+/** PATCH /online-orders/:id: a status change, an edit, or both. Every field is optional. */
+export class UpdateOnlineOrderDto {
+  @IsOptional() @IsEnum(OnlineOrderStatus)
+  @ApiPropertyOptional({ enum: OnlineOrderStatus })
+  status?: OnlineOrderStatus;
+
+  @IsOptional() @IsString() @IsNotEmpty() @MaxLength(30)
+  @ApiPropertyOptional({ type: String })
+  platform?: string;
+
+  @IsOptional() @IsString() @IsNotEmpty() @MaxLength(60)
+  @ApiPropertyOptional({ type: String })
+  orderId?: string;
+
+  /** The order value; moves the order's register line in place. */
+  @IsOptional() @IsDecimal({ positive: true })
+  @ApiPropertyOptional({ type: String })
+  amount?: string;
+
+  /** Replaces the item list when sent; omitted keeps it, even if amount changes. */
+  @IsOptional() @IsArray() @ArrayMinSize(1) @ValidateNested({ each: true }) @Type(() => OnlineOrderItemDto)
+  @ApiPropertyOptional({ type: [OnlineOrderItemDto] })
+  items?: OnlineOrderItemDto[];
 }
+
+/** Older name, kept for imports. */
+export { UpdateOnlineOrderDto as SetOnlineOrderStatusDto };

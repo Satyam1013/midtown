@@ -43,6 +43,16 @@ export class StayGuest {
 
   @Prop(ref('User'))
   addedByUserId: Types.ObjectId;
+
+  /** Set when the guest left before the stay ended (POST /stays/:id/guests/remove). The record is kept. */
+  @Prop({ type: Date, default: null })
+  removedAt: Date | null;
+
+  @Prop(ref('User', { required: false }))
+  removedByUserId: Types.ObjectId | null;
+
+  @Prop({ type: String, default: null })
+  removedReason: string | null;
 }
 
 export type StayGuestDocument = HydratedDocument<StayGuest>;

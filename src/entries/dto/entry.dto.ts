@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsEnum, IsMongoId, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator';
-import { IsBusinessDate, IsClockTime, IsDecimal } from '../../common/dto/common.dto';
+import { IsBusinessDate, IsCalendarDate, IsClockTime, IsDecimal } from '../../common/dto/common.dto';
 import { DebitCredit, PaymentMode } from '../../common/enums';
 
 export class CreateEntryDto {
@@ -50,6 +50,23 @@ export class CreateEntryDto {
   @IsOptional() @IsString() @MaxLength(300)
   @ApiPropertyOptional({ type: String })
   narration?: string;
+
+  /** Stamps stored on this line only; they never change a stay or the duplicate check. null clears on PATCH. */
+  @IsOptional() @IsCalendarDate()
+  @ApiPropertyOptional({ type: String, nullable: true })
+  checkInDate?: string | null;
+
+  @IsOptional() @IsClockTime()
+  @ApiPropertyOptional({ type: String, nullable: true })
+  checkInTime?: string | null;
+
+  @IsOptional() @IsCalendarDate()
+  @ApiPropertyOptional({ type: String, nullable: true })
+  checkOutDate?: string | null;
+
+  @IsOptional() @IsClockTime()
+  @ApiPropertyOptional({ type: String, nullable: true })
+  checkOutTime?: string | null;
 }
 
 export class UpdateEntryDto {
@@ -92,6 +109,23 @@ export class UpdateEntryDto {
   @IsOptional() @IsString() @MaxLength(300)
   @ApiPropertyOptional({ type: String })
   narration?: string;
+
+  /** Stamps stored on this line only; they never change a stay or the duplicate check. null clears on PATCH. */
+  @IsOptional() @IsCalendarDate()
+  @ApiPropertyOptional({ type: String, nullable: true })
+  checkInDate?: string | null;
+
+  @IsOptional() @IsClockTime()
+  @ApiPropertyOptional({ type: String, nullable: true })
+  checkInTime?: string | null;
+
+  @IsOptional() @IsCalendarDate()
+  @ApiPropertyOptional({ type: String, nullable: true })
+  checkOutDate?: string | null;
+
+  @IsOptional() @IsClockTime()
+  @ApiPropertyOptional({ type: String, nullable: true })
+  checkOutTime?: string | null;
 }
 
 /** The entry type for money withdrawn from the business. Compared without case. */

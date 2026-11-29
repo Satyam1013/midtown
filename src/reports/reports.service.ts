@@ -169,7 +169,7 @@ export class ReportsService {
   async toXlsx(report: Report): Promise<Buffer> {
     const book = new ExcelJS.Workbook();
     const sheet = book.addWorksheet(report.title.slice(0, 31).replace(/[*?:/\\[\]]/g, ' '));
-    sheet.addRow([`The Midtown Hotel: ${report.title}`]).font = { bold: true, size: 13 };
+    sheet.addRow([`Hotel Midtown: ${report.title}`]).font = { bold: true, size: 13 };
     sheet.addRow([`Date: ${report.date}`]);
     sheet.addRow([]);
     sheet.addRow(report.head).font = { bold: true };

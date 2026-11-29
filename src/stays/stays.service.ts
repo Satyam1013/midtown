@@ -21,6 +21,7 @@ import { normalizePhone } from '../common/utils/phone';
 import { assertFits, nightlyRate, occupancyRate, roomCapacity } from '../config/pricing';
 import { DaybookService } from '../daybook/daybook.service';
 import { TransactionService } from '../database/transaction.service';
+import { assertStampOrder, STAMP_FIELDS } from '../common/stamps';
 import { LedgerService } from '../entries/ledger.service';
 import { DayRegisterEntry, EntrySource } from '../entries/schemas/day-register-entry.schema';
 import { sourceOf } from '../daybook/daybook.service';
@@ -36,13 +37,13 @@ import {
   ServiceRequestKey,
   ServiceRequestStatus,
 } from '../service-requests/schemas/service-request.schema';
-import { AddGuestDto, AdjustmentKind, CheckInDto, CheckoutAdjustmentDto, CheckOutDto, ShiftRoomDto, StayPaymentDto, StayPaymentKind, UpdateStayDto } from './dto/stay.dto';
+import { AddGuestDto, AdjustmentKind, CheckInDto, CheckoutAdjustmentDto, CheckOutDto, RemoveGuestDto, ShiftRoomDto, StayPaymentDto, StayPaymentKind, UpdateStayDto } from './dto/stay.dto';
 import { RoomShift, ShiftKind } from './schemas/room-shift.schema';
-import { StayGuest } from './schemas/stay-guest.schema';
+import { StayGuest, StayGuestDocument } from './schemas/stay-guest.schema';
 import { CustomersService } from '../customers/customers.service';
 import { CustomerCreditService } from '../customers/customer-credit.service';
 import { Stay, StayDocument, StayStatus } from './schemas/stay.schema';
-import { StayViewService } from './stay-view.service';
+import { primaryGuestId, StayViewService, stayStamps } from './stay-view.service';
 import { StayBillService } from './stay-bill.service';
 import { CounterService } from '../database/counter.service';
 
@@ -218,9 +219,16 @@ export class StaysService {
   }
 
   async checkIn(dto: CheckInDto, user: Principal) {
-    const checkIn = dto.businessDate ?? this.dates.today();
+    // Nights count from businessDate; an app that sends only the stamp checks in on that date.
+    const checkIn = dto.businessDate ?? dto.checkInDate ?? this.dates.today();
     this.dates.assertAllowed(checkIn, user);
     const { checkOut, nights } = this.stayLength(checkIn, dto.checkOut, dto.nights);
+    const stamps = {
+      checkInDate: dto.checkInDate ?? checkIn,
+      checkInTime: dto.checkInTime ?? this.dates.nowTime(),
+      checkOutTime: dto.checkOutTime ?? null,
+    };
+    assertStampOrder({ ...stamps, checkOutDate: checkOut });
 
     const stayId = await this.tx.run(async ({ session, afterCommit }) => {
       // A prebooked guest goes into the booking's room unless the desk picked another.
@@ -265,6 +273,7 @@ export class StaysService {
             bookingId: oidOrNull(dto.bookingId),
             customerId: customer._id,
             gst: this.gst.newStayMode(),
+            ...stamps,
           },
         ],
         { session },
@@ -369,6 +378,7 @@ export class StaysService {
         const room = await this.rooms.findById(stay.roomId).session(session);
         const segments = await this.segmentsOf(stay, session);
 
+        const stampsBefore = stayStamps(stay.toObject(), (d) => this.dates.nowTime(d));
         if (dto.guestName !== undefined) stay.guestName = dto.guestName.trim();
         if (dto.phone !== undefined) stay.phone = normalizePhone(dto.phone);
         if (dto.vehicle !== undefined) stay.vehicle = dto.vehicle || null;
@@ -400,6 +410,23 @@ export class StaysService {
           await this.writeSegmentLine(stay, tail, session);
           stay.checkOut = checkOut;
           stay.nights = nights;
+        }
+        // Stamps: stored as given (null clears); no nights, money or folio change.
+        for (const f of ['checkInDate', 'checkInTime', 'checkOutTime'] as const) {
+          if (dto[f] !== undefined) stay[f] = dto[f] ?? null;
+        }
+        const stampsAfter = stayStamps(stay.toObject(), (d) => this.dates.nowTime(d));
+        assertStampOrder(stampsAfter);
+        const changed = STAMP_FIELDS.filter((f) => stampsBefore[f] !== stampsAfter[f]);
+        if (changed.length) {
+          await this.audit.record(
+            AuditAction.STAY_STAMPS_UPDATE,
+            stay._id,
+            userObjectId(user),
+            { old: Object.fromEntries(changed.map((f) => [f, stampsBefore[f]])), new: Object.fromEntries(changed.map((f) => [f, stampsAfter[f]])) },
+            session,
+            openDate,
+          );
         }
         stay.roomCharges = segments as any;
         await stay.save({ session });
@@ -507,6 +534,87 @@ export class StaysService {
       return { stayId: stay._id, guest: { id: guest._id, customerId: customer?._id ?? null }, adjustment };
     });
     return { stay: await this.present(result.stayId), guest: result.guest, adjustment: toD128(result.adjustment) };
+  }
+
+  /**
+   * POST /stays/:id/guests/remove: one guest leaves before the stay ends. The
+   * rate for the smaller count applies from `businessDate` on (same night split
+   * as adding a guest); nights already stayed keep their rate. Money already
+   * paid is left alone: if it is more than the new total the balance goes
+   * negative (a credit). The guest's record, documents and customer stay.
+   */
+  async removeGuest(id: Types.ObjectId, dto: RemoveGuestDto, user: Principal) {
+    const date = dto.businessDate ?? (await this.daybook.openDate()) ?? this.dates.today();
+    const result = await this.tx.run(async ({ session, afterCommit }) => {
+      const stay = await this.stays.findOne({ _id: id, status: StayStatus.IN_HOUSE }).session(session);
+      if (!stay) {
+        if (!(await this.stays.exists({ _id: id }).session(session))) throw notFound('Stay');
+        throw conflict('STAY_NOT_IN_HOUSE', 'This stay has already checked out');
+      }
+      const current = stay.guests ?? 1;
+      if (current <= 1) throw badRequest('LAST_GUEST', 'A stay keeps at least one guest; check the guest out instead');
+      if (dto.guests !== current - 1) throw badRequest('INVALID_GUEST_COUNT', `guests is the new total and must be ${current - 1}`);
+
+      let guest: StayGuestDocument | null = null;
+      if (dto.guestId) {
+        if (dto.guestId === primaryGuestId(stay) || dto.guestId === String(stay._id)) {
+          throw badRequest('PRIMARY_GUEST', 'The main guest cannot be removed from the stay');
+        }
+        guest = await this.stayGuests.findOne({ _id: dto.guestId, stayId: stay._id }).session(session);
+        if (!guest) throw notFound('Guest on this stay');
+        if (guest.removedAt) throw conflict('GUEST_ALREADY_REMOVED', 'This guest has already left the stay');
+      }
+
+      const stayed = this.dates.daysBetween(stay.checkIn, date);
+      if (stayed < 0 || date > stay.checkOut) throw badRequest('INVALID_DATE', 'The date must fall within the stay');
+      const nightsLeft = Math.max(0, stay.nights - stayed);
+      const room = await this.rooms.findById(stay.roomId).session(session);
+      const segments = await this.segmentsOf(stay, session);
+      const oldRate = this.last(segments).rate;
+      const newRate = toD128(nightlyRate(room!, dto.guests));
+      if (dto.rate !== undefined && !dec(dto.rate).equals(dec(newRate))) {
+        throw badRequest('RATE_MISMATCH', `The rate for ${dto.guests} guest${dto.guests === 1 ? '' : 's'} is ${dec(newRate).toFixed(2)}, not ${dec(dto.rate).toFixed(2)}`);
+      }
+      const adjustment = dec(newRate).minus(dec(oldRate)).times(nightsLeft);
+      if (nightsLeft > 0) {
+        await this.splitTail(stay, segments, stayed, { ...this.last(segments), guests: dto.guests, rate: newRate }, session);
+      }
+      stay.guests = dto.guests;
+      stay.rate = newRate;
+      stay.roomCharges = segments as any;
+      await stay.save({ session });
+
+      const removedAt = new Date();
+      if (guest) {
+        guest.removedAt = removedAt;
+        guest.removedByUserId = userObjectId(user);
+        guest.removedReason = dto.reason?.trim() || null;
+        await guest.save({ session });
+      }
+      await this.audit.record(
+        AuditAction.GUEST_REMOVED,
+        stay._id,
+        userObjectId(user),
+        {
+          guestId: guest?._id ?? null,
+          guestName: guest?.name ?? null,
+          from: { guests: current, rate: oldRate },
+          to: { guests: dto.guests, rate: newRate },
+          date,
+          time: dto.time ?? null,
+          nightsLeft,
+          adjustment: toD128(adjustment),
+          reason: dto.reason ?? null,
+        },
+        session,
+      );
+      afterCommit(() => {
+        this.events.toHotelAndStay('stay.updated', stay._id, { stayId: String(stay._id) });
+        this.events.toHotelAndStay('folio.updated', stay._id, { stayId: String(stay._id) });
+      });
+      return { stayId: stay._id, adjustment };
+    });
+    return { stay: await this.one(result.stayId), adjustment: toD128(result.adjustment) };
   }
 
   /** Move an in-house guest to another room, answering their ROOM_SHIFT request. */
@@ -672,6 +780,18 @@ export class StaysService {
       if (!(await this.stays.exists({ _id: id }).session(session))) throw notFound('Stay');
       throw conflict('STAY_NOT_IN_HOUSE', 'This stay has already checked out');
     }
+    // The final stamps, as staff confirmed them. businessDate (the open day) still decides the day book.
+    const before = stayStamps(stay.toObject(), (d) => this.dates.nowTime(d));
+    const finalStamps = {
+      checkInDate: dto.checkInDate ?? before.checkInDate,
+      checkInTime: dto.checkInTime ?? before.checkInTime,
+      checkOutDate: dto.checkOutDate ?? this.dates.today(),
+      // When the guest actually left; `time` is the register line's time and may be earlier.
+      checkOutTime: dto.checkOutTime ?? this.dates.nowTime(),
+    };
+    // Checked when the app confirms stamps; an older app sending none is never refused for them.
+    if (STAMP_FIELDS.some((f) => dto[f] !== undefined)) assertStampOrder(finalStamps);
+    Object.assign(stay, finalStamps);
     const room = await this.rooms.findByIdAndUpdate(stay.roomId, { $set: { status: RoomStatus.DIRTY } }, { new: true, session });
     // The booking is CHECKED_OUT once none of its rooms is still in house.
     if (stay.bookingId && !(await this.stays.exists({ bookingId: stay.bookingId, status: StayStatus.IN_HOUSE }).session(session))) {
@@ -791,7 +911,7 @@ export class StaysService {
       AuditAction.CHECKOUT,
       stay._id,
       userObjectId(user),
-      { settlementId: settlement._id, billTotal: settlement.billTotal, amount: settlement.amount, shortfall: settlement.shortfall, creditAmount: settlement.creditAmount, adjustments: dto.adjustments ?? [] },
+      { settlementId: settlement._id, billTotal: settlement.billTotal, amount: settlement.amount, shortfall: settlement.shortfall, creditAmount: settlement.creditAmount, adjustments: dto.adjustments ?? [], stamps: { old: before, new: finalStamps } },
       session,
       businessDate,
     );

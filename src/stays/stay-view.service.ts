@@ -1,11 +1,33 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
+import { BusinessDateService } from '../common/services/business-date.service';
+import { Stamps } from '../common/stamps';
 import { dec, toD128 } from '../common/utils/money';
 import { FolioLine, FolioSource } from '../folio/schemas/folio-line.schema';
 import { Room } from '../rooms/schemas/room.schema';
 import { RoomShift } from './schemas/room-shift.schema';
 import { StayGuest } from './schemas/stay-guest.schema';
+
+/**
+ * The four stamps the apps read. Older stays fall back to: check-in date →
+ * checkIn, check-in time → when the stay was created, check-out date → the
+ * planned checkOut while in house, check-out time → when it checked out. All
+ * local hotel time, HH:mm.
+ */
+export function stayStamps(stay: any, localTime: (d: Date) => string): Stamps {
+  const createdAt = stay.createdAt ? new Date(stay.createdAt) : null;
+  const outAt = stay.checkedOutAt ? new Date(stay.checkedOutAt) : null;
+  return {
+    checkInDate: stay.checkInDate ?? stay.checkIn ?? null,
+    checkInTime: stay.checkInTime ?? (createdAt ? localTime(createdAt) : null),
+    checkOutDate: stay.checkOutDate ?? stay.checkOut ?? null,
+    checkOutTime: stay.checkOutTime ?? (outAt ? localTime(outAt) : null),
+  };
+}
+
+/** The main guest's id in additionalGuests: their customer, else the stay itself. Never removable. */
+export const primaryGuestId = (stay: { _id: unknown; customerId?: unknown }) => String(stay.customerId ?? stay._id);
 
 /** A stay's fixed bill GST rates as the apps read them, or null when never saved. */
 export const billTaxView = (t: any) =>
@@ -23,6 +45,7 @@ export class StayViewService {
     @InjectModel(RoomShift.name) private readonly shifts: Model<RoomShift>,
     @InjectModel(FolioLine.name) private readonly folio: Model<FolioLine>,
     @InjectModel(StayGuest.name) private readonly stayGuests: Model<StayGuest>,
+    private readonly dates: BusinessDateService,
   ) {}
 
   async decorate<T extends Record<string, any>>(stays: T[]) {
@@ -58,6 +81,7 @@ export class StayViewService {
       return {
         ...stay,
         billTax: billTaxView(stay.billTax),
+        ...stayStamps(stay, (d) => this.dates.nowTime(d)),
         guests: stay.guests ?? 1,
         roomCharges: segments.map((seg: any) => ({
           id: seg._id ?? null,
@@ -74,6 +98,13 @@ export class StayViewService {
           billed: seg.folioLineId ? (lineOf.get(String(seg.folioLineId))?.amount ?? null) : null,
         })),
         customerId: stay.customerId ?? null,
+        // Everyone on the stay, the main guest first, so staff can pick who is leaving.
+        additionalGuests: [
+          { id: primaryGuestId(stay as any), name: stay.guestName, phone: stay.phone ?? '', customerId: stay.customerId ?? null, isPrimary: true, removedAt: null },
+          ...added
+            .filter((g) => String(g.stayId) === String(stay._id))
+            .map((g) => ({ id: g._id, name: g.name, phone: g.phone, customerId: g.customerId, isPrimary: false, removedAt: g.removedAt ?? null })),
+        ],
         guestList: added
           .filter((g) => String(g.stayId) === String(stay._id))
           .map((g) => ({
@@ -88,6 +119,7 @@ export class StayViewService {
             toRate: g.toRate,
             nightsLeft: g.nightsLeft,
             adjustment: g.adjustment,
+            removedAt: g.removedAt ?? null,
           })),
         shifts: shifts
           .filter((s) => String(s.stayId) === String(stay._id))

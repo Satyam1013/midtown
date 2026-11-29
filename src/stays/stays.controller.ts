@@ -5,7 +5,7 @@ import { AdminOnly, CurrentUser, Roles } from '../common/decorators';
 import { DESK, MANAGEMENT } from '../common/enums';
 import { Principal } from '../common/interfaces/principal';
 import { ParseObjectIdPipe } from '../common/pipes/parse-object-id.pipe';
-import { AddGuestDto, BillPrintDto, BillTaxDto, CheckInDto, CheckOutDto, ShiftRoomDto, UpdateStayDto, VoidStayDto } from './dto/stay.dto';
+import { AddGuestDto, BillPrintDto, BillTaxDto, RemoveGuestDto, CheckInDto, CheckOutDto, ShiftRoomDto, UpdateStayDto, VoidStayDto } from './dto/stay.dto';
 import { StayBillService } from './stay-bill.service';
 import { StaysService } from './stays.service';
 
@@ -76,6 +76,13 @@ export class StaysController {
   @Post(':id/guests')
   addGuest(@Param('id', ParseObjectIdPipe) id: Types.ObjectId, @Body() dto: AddGuestDto, @CurrentUser() user: Principal) {
     return this.stays.addGuest(id, dto, user);
+  }
+
+  /** One guest leaves: the count drops by one and nights left are repriced. Returns the updated stay. */
+  @HttpCode(200)
+  @Post(':id/guests/remove')
+  removeGuest(@Param('id', ParseObjectIdPipe) id: Types.ObjectId, @Body() dto: RemoveGuestDto, @CurrentUser() user: Principal) {
+    return this.stays.removeGuest(id, dto, user);
   }
 
   @HttpCode(200)

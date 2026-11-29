@@ -11,7 +11,7 @@ async function bootstrap() {
   configureApp(app);
 
   const docs = new DocumentBuilder()
-    .setTitle('The Midtown Hotel API')
+    .setTitle('Hotel Midtown API')
     .setDescription('Backend for the manager and guest apps')
     .setVersion('1.0')
     .addBearerAuth()

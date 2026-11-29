@@ -23,7 +23,8 @@
     "migrate:room-type-rates": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-room-type-rates.ts",
     "migrate:roles": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-roles.ts",
     "migrate:kot-dates": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-kot-dates.ts",
-    "migrate:images-to-spaces": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-images-to-spaces.ts"
+    "migrate:images-to-spaces": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-images-to-spaces.ts",
+    "migrate:portal-fields": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-portal-fields.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1175.0",

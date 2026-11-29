@@ -18,7 +18,7 @@ export const LEGACY_ROOM_GST_PCT = 12;
  *   GST_TAX_INCLUSIVE=false        prices exclude GST; GST is added on top
  *   GST_ROOM_SLAB_LIMIT=7500       nightly rate up to this → GST_ROOM_LOW_PCT, above → GST_ROOM_HIGH_PCT
  *   GST_ROOM_LOW_PCT=5  GST_ROOM_HIGH_PCT=18  GST_FOOD_PCT=5  GST_OTHER_PCT=18
- *   HOTEL_GSTIN, HOTEL_NAME, BILL_PREFIX=MTH
+ *   HOTEL_GSTIN, HOTEL_NAME=Hotel Midtown, RESTAURANT_NAME=Jayka The Restaurant, BILL_PREFIX=MTH
  *   SAC_ROOM=996311  SAC_FOOD=996331  SAC_OTHER=9997
  */
 @Injectable()
@@ -39,7 +39,8 @@ export class GstService {
       foodPct: n('GST_FOOD_PCT', 5),
       otherPct: n('GST_OTHER_PCT', 18),
       gstin: s('HOTEL_GSTIN', ''),
-      hotelName: s('HOTEL_NAME', 'Midtown Hotel'),
+      hotelName: s('HOTEL_NAME', 'Hotel Midtown'),
+      restaurantName: s('RESTAURANT_NAME', 'Jayka The Restaurant'),
       billPrefix: s('BILL_PREFIX', 'MTH'),
       sac: { STAY: s('SAC_ROOM', '996311'), FOOD: s('SAC_FOOD', '996331'), OTHER: s('SAC_OTHER', '9997') } as Record<GstSection, string>,
     };

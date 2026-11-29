@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { entryStamps } from '../common/stamps';
 import { Booking, BookingStatus } from '../bookings/schemas/booking.schema';
 import { RoomHoldsService } from '../rooms/room-holds.service';
 import { InjectModel } from '@nestjs/mongoose';
@@ -381,6 +382,7 @@ export class DaybookService {
         dc: e.dc,
         amount: e.amount,
         narration: e.narration,
+        ...entryStamps(e),
         shortfall: e.shortfall ?? null,
         informational: false,
         createdAt: (e as any).createdAt,

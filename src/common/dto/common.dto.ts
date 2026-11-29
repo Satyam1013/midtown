@@ -4,7 +4,26 @@ import { registerDecorator, IsInt, IsOptional, Matches, Max, Min, ValidationOpti
 
 export const BUSINESS_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 export const IsBusinessDate = () => Matches(BUSINESS_DATE_RE, { message: '$property must be YYYY-MM-DD' });
-export const IsClockTime = () => Matches(/^\d{2}:\d{2}$/, { message: '$property must be HH:mm' });
+/** 24-hour HH:mm, 00:00–23:59. */
+export const CLOCK_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+export const IsClockTime = () => Matches(CLOCK_TIME_RE, { message: '$property must be a 24-hour time, HH:mm' });
+
+/** A real calendar date, YYYY-MM-DD (2026-02-30 is refused). */
+export const isCalendarDate = (v: unknown) => {
+  if (typeof v !== 'string' || !BUSINESS_DATE_RE.test(v)) return false;
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v;
+};
+export function IsCalendarDate(validation?: ValidationOptions) {
+  return (target: object, propertyName: string) =>
+    registerDecorator({
+      name: 'isCalendarDate',
+      target: target.constructor,
+      propertyName,
+      options: { message: `${propertyName} must be a real date, YYYY-MM-DD`, ...validation },
+      validator: { validate: isCalendarDate },
+    });
+}
 
 /** Decimal string or number; turned into a string so it never lives on as a float. */
 export function IsDecimal(opts: { min?: string; positive?: boolean } = {}, validation?: ValidationOptions) {

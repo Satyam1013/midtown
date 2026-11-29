@@ -67,6 +67,19 @@ export class DayRegisterEntry {
   @Prop({ type: String, default: '' })
   narration: string;
 
+  /** Check-in / check-out stamps the desk recorded on this line. Information only: they never change the stay. */
+  @Prop({ type: String, default: null })
+  checkInDate: string | null;
+
+  @Prop({ type: String, default: null })
+  checkInTime: string | null;
+
+  @Prop({ type: String, default: null })
+  checkOutDate: string | null;
+
+  @Prop({ type: String, default: null })
+  checkOutTime: string | null;
+
   /** The CashTxn this entry produced; null while amount is zero. */
   @Prop(ref('CashTxn', { required: false }))
   txnId: Types.ObjectId | null;

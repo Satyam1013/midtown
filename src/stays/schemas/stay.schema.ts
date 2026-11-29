@@ -65,9 +65,27 @@ export class Stay {
   @Prop(businessDate())
   checkIn: string;
 
-  /** Planned end of stay, 'YYYY-MM-DD'. */
+  /** Planned end of stay, 'YYYY-MM-DD'. Drives nights and room holds. */
   @Prop(businessDate())
   checkOut: string;
+
+  // Stamps as staff confirmed them, local hotel time (HH:mm, never UTC). They
+  // don't drive nights, holds or money: checkIn / checkOut above do. Null on
+  // older stays; reads fall back to checkIn and the creation time.
+  /** Check-in date as stamped; null means checkIn. */
+  @Prop({ type: String, default: null })
+  checkInDate: string | null;
+
+  @Prop({ type: String, default: null })
+  checkInTime: string | null;
+
+  /** Actual departure date, set at check-out. While in house the planned checkOut is shown. */
+  @Prop({ type: String, default: null })
+  checkOutDate: string | null;
+
+  /** Planned departure time while in house; the actual one once checked out. */
+  @Prop({ type: String, default: null })
+  checkOutTime: string | null;
 
   @Prop({ required: true, min: 1 })
   nights: number;

@@ -25,6 +25,8 @@ import { settlementRow } from '../stays/settlement-row';
 import { CustomerListQueryDto, UpdateCustomerDto } from './dto/customer.dto';
 import { CustomerDocument } from './schemas/customer-document.schema';
 import { Customer } from './schemas/customer.schema';
+import { BusinessDateService } from '../common/services/business-date.service';
+import { stayStamps } from '../stays/stay-view.service';
 import { CustomerCreditEntry } from './schemas/customer-credit-entry.schema';
 
 const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -41,6 +43,7 @@ const dueOf = (balance: Types.Decimal128 | null | undefined) => Decimal.max(dec(
 @Injectable()
 export class CustomersService {
   constructor(
+    private readonly dates: BusinessDateService,
     @InjectModel(Customer.name) private readonly customers: Model<Customer>,
     @InjectModel(CustomerDocument.name) private readonly documents: Model<CustomerDocument>,
     @InjectModel(Stay.name) private readonly stays: Model<Stay>,
@@ -316,8 +319,8 @@ export class CustomersService {
           role: String(s.customerId) === String(id) ? 'MAIN' : 'ADDED',
           roomNumber: room?.number ?? null,
           roomType: room ? (typeOf.get(String(room.roomTypeId)) ?? null) : null,
-          checkInDate: s.checkIn,
-          checkOutDate: s.checkOut,
+          // Stamps as recorded; older stays fall back to the stay's dates and times.
+          ...stayStamps(s, (d) => this.dates.nowTime(d)),
           nights: s.nights,
           guests: s.guests ?? 1,
           total: toD128(total),

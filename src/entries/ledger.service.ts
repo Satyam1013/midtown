@@ -21,6 +21,10 @@ export interface PostInput {
   dc: DebitCredit;
   amount: string;
   narration?: string;
+  checkInDate?: string | null;
+  checkInTime?: string | null;
+  checkOutDate?: string | null;
+  checkOutTime?: string | null;
   createdByUserId: Types.ObjectId;
   source: EntrySource;
   /** Checkout only: balance left unpaid. */

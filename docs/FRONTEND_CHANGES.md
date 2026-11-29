@@ -821,3 +821,52 @@ The backend's integration tests cover the API these apps call, but neither app h
 `billTax` (`{ stay, food, other, updatedBy, updatedAt }`, or `null` if never saved) is on `GET /stays/:id` (new), `GET /stays/in-house`, the stays inside `GET /rooms`, and `GET /stays/:id/bill`. Non-null: open the sheet with the rates fixed. Null: show the defaults, unlocked.
 
 What the rates change: only the tax breakup of `GET /stays/:id/bill`. Each section's total stays what the guest was charged; its taxable value, CGST and SGST are worked out again from that total at the fixed rate, and its line amounts are scaled to add up to the new taxable value. Totals, payments, balance, folio, day book and cash never change. `POST /stays/:id/bill-prints` records the rates in use (`billTax`) with each print.
+
+## Portal changes: stamps, untaxed KOTs, online order edits, guest removal
+
+Run `npm run migrate:portal-fields` once after deploy (writes the new nullable fields as null; idempotent). Dates are `YYYY-MM-DD` and must be real dates; times are 24-hour `HH:mm` hotel time (`00:00`–`23:59`), never UTC. A bad one is `400 VALIDATION_ERROR` with a readable `message`. Every `HH:mm` field in the API now refuses impossible times such as `25:00`.
+
+### Check-in / check-out stamps
+
+Every stay (`GET /stays/:id`, `GET /stays/in-house`, `GET /rooms` → `currentStay`, customer stay history, check-out result) returns `checkInDate`, `checkInTime`, `checkOutDate`, `checkOutTime`.
+
+- `checkOutDate` is the planned date while in house and the actual one after check-out; `checkOut` stays the planned date.
+- Older stays without stamps: `checkInDate` = the check-in date, `checkInTime` = the local time the stay was created, `checkOutTime` = the local check-out time if checked out, else null.
+- `POST /stays`: `checkInDate`, `checkInTime` (default: now), `checkOutTime` (planned). Nights count from `businessDate`, else from `checkInDate`, else today.
+- `PATCH /stays/:id`: `checkInDate`, `checkInTime`, `checkOutTime` (null clears; omitted = unchanged) and `checkOut` as before. Stamps never change nights, money or the folio; `checkOut` still changes nights, as it always did. Each change is audited (old and new).
+- `POST /stays/:id/checkout`: `checkInDate`, `checkInTime`, `checkOutDate` (default today), `checkOutTime` (default now) become the final stamps. Check-out earlier than check-in is `400 CHECKOUT_BEFORE_CHECKIN` and nothing is saved. The day book still uses the open business day, whatever `businessDate` says.
+
+### Stamps on day-book entries
+
+`POST /entries` and `PATCH /entries/:id` take the same four fields; on PATCH `null` clears and an omitted field is unchanged. They are returned by `GET /entries`, `GET /daybook/register` and the entry in POST/PATCH responses. They never touch the stay and are not part of duplicate detection. A PATCH with only stamps also works on lines posted by check-in, checkout or bills (other fields on those lines stay `400 ENTRY_NOT_EDITABLE`), and only while the line's day is open.
+
+### Restaurant KOTs without GST
+
+New KOTs and table bills: `total` = Σ `qty × price`; `taxable` = total, `cgst` = `sgst` = 0. That exact amount goes to the room folio and the day book. `POST /bills/settle` returns `gstPct: 0` (older taxed KOTs keep their stored GST) and `restaurant: { name: "Jayka The Restaurant" }`. Old KOTs, bills and closed days are unchanged.
+
+`GET /kots` (no `stayId`) returns the day's KOTs plus earlier KOTs of stays still in house; every row has `businessDate`, so count one day by filtering on it. `GET /kots?stayId=` returns every KOT of an in-house stay, whatever the date.
+
+### Edit online orders
+
+`PATCH /online-orders/:id` takes `status`, `platform`, `orderId`, `amount` (> 0) and `items` (replaces the list; omitted keeps it). A new `amount` updates the order's one register line in place.
+
+- `409 ORDER_CANCELLED`: editing a cancelled order. Delivered orders can be edited.
+- `409 DAY_CLOSED`: a new amount after the order's day was closed. Other fields still save.
+- `409 ORDER_EXISTS`: the platform + order ID is taken.
+- `400 CANCEL_SEPARATELY`: cancelling together with other changes.
+
+### Remove a guest
+
+`POST /stays/:id/guests/remove` with `{ guestId?, guests, rate?, reason?, businessDate?, time? }` returns `{ stay, adjustment }`.
+
+- `guests` must be the current count minus one (`400 INVALID_GUEST_COUNT`), never below 1 (`400 LAST_GUEST`).
+- The main guest can't be removed (`400 PRIMARY_GUEST`).
+- `rate`, if sent, must equal the server's (`400 RATE_MISMATCH`).
+- Nights from `businessDate` on are repriced; earlier nights keep their rate.
+- Money already paid is left alone, so the balance can go negative (a credit). No refund is posted.
+
+`currentStay.additionalGuests[]`: `{ id, name, phone, customerId, isPrimary, removedAt }`, main guest first.
+
+### Names
+
+Server-generated text says **Hotel Midtown** (bills, report exports) and **Jayka The Restaurant** (table bills). `HOTEL_NAME` and `RESTAURANT_NAME` override them.

@@ -172,7 +172,7 @@ describe('Business day (shift)', () => {
     const lines = await register(ctx.today);
     const of = (source: string) => lines.filter((l: any) => l.source === source);
     expect(of('CHECKOUT').filter((l: any) => l.guestName === 'Register Guest')).toHaveLength(1);
-    expect(of('RESTAURANT').filter((l: any) => l.guestName === 'Table 9')).toEqual([expect.objectContaining({ amount: 315, dc: 'CREDIT', time: '13:00' })]);
+    expect(of('RESTAURANT').filter((l: any) => l.guestName === 'Table 9')).toEqual([expect.objectContaining({ amount: 300, dc: 'CREDIT', time: '13:00' })]);
     expect(of('EXPENSE').filter((l: any) => l.type === 'Vegetables')).toEqual([expect.objectContaining({ kind: 'expense', amount: 250, dc: 'DEBIT' })]);
     expect(of('ONLINE')).toEqual([expect.objectContaining({ amount: 500, mode: 'BANK', dc: 'CREDIT' })]); // the order value: no commission
     const times = lines.map((l: any) => l.time);
@@ -518,10 +518,10 @@ describe('Guest security and orders', () => {
       .expect(201);
     const kot = res.body.data.kot;
     expect(res.body.data.roomNumber).toBe('203');
-    expect(kot).toMatchObject({ source: 'GUEST_APP', stayId: stayA.id, total: 462, cgst: 11, sgst: 11 }); // 440 + 5%
+    expect(kot).toMatchObject({ source: 'GUEST_APP', stayId: stayA.id, total: 440, cgst: 0, sgst: 0 }); // no GST on restaurant food
     const after = await bill();
-    expect(after.balance - before.balance).toBeCloseTo(462);
-    expect(after.lines.at(-1)).toMatchObject({ roomNumber: '203', amount: 462 });
+    expect(after.balance - before.balance).toBeCloseTo(440);
+    expect(after.lines.at(-1)).toMatchObject({ roomNumber: '203', amount: 440 });
 
     const queue = await ctx.api().get(`${V1}/kots`).set(bearer(ctx.token.KITCHEN)).expect(200);
     expect(queue.body.data.find((k: any) => k.id === kot.id)).toMatchObject({ roomNumber: '203', status: 'PLACED' });
@@ -722,7 +722,7 @@ describe('API contract with the front-ends', () => {
       .expect(201);
     const settle = { kotIds: [kot.body.data.kot.id], mode: 'CASH', businessDate: ctx.today, time: '20:00' };
     const res = await ctx.api().post(`${V1}/bills/settle`).set(staff()).send(settle).expect(200);
-    expect(res.body.data.entry.amount).toBe(189); // 180 + 5%
+    expect(res.body.data.entry.amount).toBe(180); // Σ qty × price, no GST
     expect((await ctx.api().post(`${V1}/bills/settle`).set(staff()).send(settle).expect(409)).body.code).toBe('KOT_ALREADY_SETTLED');
   });
 

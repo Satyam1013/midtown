@@ -1,7 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsEnum, IsIn, IsDefined, IsInt, IsMongoId, IsNotEmpty, IsNumber, IsOptional, IsString, Max, MaxLength, Min, ValidateNested } from 'class-validator';
-import { IsBusinessDate, IsClockTime, IsDecimal } from '../../common/dto/common.dto';
+import { IsBusinessDate, IsCalendarDate, IsClockTime, IsDecimal } from '../../common/dto/common.dto';
 import { PaymentMode } from '../../common/enums';
 import { MAX_GUESTS, MIN_GUESTS } from '../../config/pricing';
 
@@ -131,6 +131,21 @@ export class CheckInDto {
   @IsOptional() @ValidateNested() @Type(() => TakePaymentDto)
   advance?: TakePaymentDto;
 
+  /** Check-in date as stamped (YYYY-MM-DD). Without businessDate it is also the date nights count from. */
+  @ApiPropertyOptional({ type: String })
+  @IsOptional() @IsCalendarDate()
+  checkInDate?: string;
+
+  /** Check-in time, HH:mm hotel time; defaults to now. */
+  @ApiPropertyOptional({ type: String })
+  @IsOptional() @IsClockTime()
+  checkInTime?: string;
+
+  /** Planned check-out time, HH:mm. */
+  @ApiPropertyOptional({ type: String })
+  @IsOptional() @IsClockTime()
+  checkOutTime?: string;
+
   /** Group check-in from the admin app: total guests across the group's rooms. Accepted and ignored; each room is priced on its own `guests`. */
   @ApiPropertyOptional({ type: Number })
   @IsOptional() @IsInt() @Min(1) @Max(200)
@@ -193,6 +208,21 @@ export class UpdateStayDto {
   @IsOptional() @IsBusinessDate()
   checkOut?: string;
 
+  /** Stamp only: changes no nights, money or folio. null clears it (falls back to the check-in date). */
+  @ApiPropertyOptional({ type: String, nullable: true })
+  @IsOptional() @IsCalendarDate()
+  checkInDate?: string | null;
+
+  /** Stamp only. null clears it. */
+  @ApiPropertyOptional({ type: String, nullable: true })
+  @IsOptional() @IsClockTime()
+  checkInTime?: string | null;
+
+  /** Planned check-out time; stamp only. null clears it. */
+  @ApiPropertyOptional({ type: String, nullable: true })
+  @IsOptional() @IsClockTime()
+  checkOutTime?: string | null;
+
   /** New guest count. Only nights from businessDate onwards are repriced. */
   @ApiPropertyOptional({ type: Number })
   @IsOptional() @IsInt() @Min(MIN_GUESTS) @Max(MAX_GUESTS)
@@ -223,6 +253,26 @@ export class CheckOutDto {
   @ApiPropertyOptional({ type: [SplitPaymentDto] })
   @IsOptional() @IsArray() @ArrayMinSize(1) @ArrayMaxSize(10) @ValidateNested({ each: true }) @Type(() => SplitPaymentDto)
   payments?: SplitPaymentDto[];
+
+  /** Final check-in stamp, as confirmed by staff. */
+  @ApiPropertyOptional({ type: String })
+  @IsOptional() @IsCalendarDate()
+  checkInDate?: string;
+
+  /** Final check-in time. */
+  @ApiPropertyOptional({ type: String })
+  @IsOptional() @IsClockTime()
+  checkInTime?: string;
+
+  /** Actual check-out date; defaults to today. */
+  @ApiPropertyOptional({ type: String })
+  @IsOptional() @IsCalendarDate()
+  checkOutDate?: string;
+
+  /** Actual check-out time; defaults to `time`, else now. */
+  @ApiPropertyOptional({ type: String })
+  @IsOptional() @IsClockTime()
+  checkOutTime?: string;
 
   /** Clock time of the check-out; defaults to the first payment's time, else now. */
   @ApiPropertyOptional({ type: String })
@@ -358,6 +408,36 @@ export class BillTaxDto {
   @ApiProperty({ type: BillTaxRatesDto })
   @IsDefined() @ValidateNested() @Type(() => BillTaxRatesDto)
   rates: BillTaxRatesDto;
+}
+
+export class RemoveGuestDto {
+  /** The added guest who is leaving (from currentStay.additionalGuests). Without it only the count drops. */
+  @ApiPropertyOptional({ type: String })
+  @IsOptional() @IsMongoId()
+  guestId?: string;
+
+  /** The new total: the current count minus one, at least 1. */
+  @ApiProperty({ type: Number })
+  @IsInt() @Min(MIN_GUESTS) @Max(MAX_GUESTS)
+  guests: number;
+
+  /** The nightly rate the app worked out; refused if it isn't the server's. */
+  @ApiPropertyOptional({ type: String })
+  @IsOptional() @IsDecimal({ positive: true })
+  rate?: string;
+
+  @ApiPropertyOptional({ type: String })
+  @IsOptional() @IsString() @MaxLength(300)
+  reason?: string;
+
+  /** The date the guest leaves; nights from it on are repriced. Defaults to the open business day. */
+  @ApiPropertyOptional({ type: String })
+  @IsOptional() @IsCalendarDate()
+  businessDate?: string;
+
+  @ApiPropertyOptional({ type: String })
+  @IsOptional() @IsClockTime()
+  time?: string;
 }
 
 export class VoidStayDto {

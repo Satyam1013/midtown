@@ -72,8 +72,18 @@ export class KotsService {
     const { page, limit, skip } = pageOf(q);
     const filter: Record<string, unknown> = {};
     if (q.status) filter.status = q.status;
-    if (q.stayId) filter.stayId = new Types.ObjectId(q.stayId);
-    if (q.date || !q.stayId) filter.businessDate = q.date ?? (await this.daybook.openDate()) ?? this.dates.today();
+    const day = q.date ?? (await this.daybook.openDate()) ?? this.dates.today();
+    if (q.stayId) {
+      filter.stayId = new Types.ObjectId(q.stayId);
+      // An in-house stay's KOTs from every day: its checkout bill needs them.
+      const open = await this.stays.exists({ _id: filter.stayId, status: StayStatus.IN_HOUSE });
+      if (q.date && !open) filter.businessDate = q.date;
+    } else {
+      // The day's KOTs, plus earlier ones of stays still in house (their checkout bill
+      // needs them). Each row carries businessDate, so the app can count one day.
+      const inHouse = await this.stays.find({ status: StayStatus.IN_HOUSE }).select('_id').lean();
+      filter.$or = [{ businessDate: day }, { stayId: { $in: inHouse.map((s) => s._id) }, businessDate: { $lt: day } }];
+    }
     const [items, total] = await Promise.all([
       this.kots.find(filter).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(limit).lean(),
       this.kots.countDocuments(filter),
@@ -109,7 +119,10 @@ export class KotsService {
       }
 
       const lines = await this.priceItems(input.items, session);
-      const bill = this.gst.food(sum(lines.map((l) => dec(l.price).times(l.qty))));
+      // Restaurant food carries no GST: the KOT total is Σ qty × price, and exactly that
+      // is charged to the room or taken at the table. Older KOTs keep what they stored.
+      const subtotal = sum(lines.map((l) => dec(l.price).times(l.qty))).toDecimalPlaces(2);
+      const bill = { taxable: subtotal, cgst: dec(0), sgst: dec(0), total: subtotal };
       const number = await this.counters.next('kot', session);
       const businessDate = (await this.daybook.openDate()) ?? this.dates.today();
       const [kot] = await this.kots.create(
@@ -142,7 +155,7 @@ export class KotsService {
               amount: kot.total,
               source: FolioSource.FOOD,
               kotId: kot._id,
-              gstPct: this.gst.settings.foodPct,
+              gstPct: 0,
               taxable: kot.taxable,
               cgst: kot.cgst,
               sgst: kot.sgst,
@@ -247,10 +260,12 @@ export class KotsService {
       );
       await this.kots.updateMany({ _id: { $in: ids } }, { $set: { settledAt: new Date() } }, { session });
       afterCommit(() => this.events.toHotel('entry.created', { id: String(entry._id), businessDate: entry.businessDate }));
-      // Table bills carry the CGST + SGST of their KOTs.
+      // A table bill carries what its KOTs stored: no GST for new KOTs, CGST + SGST on older ones.
+      const taxed = kots.some((k) => !dec(k.cgst).isZero() || !dec(k.sgst).isZero());
       return {
         entry,
-        gstPct: this.gst.settings.foodPct,
+        restaurant: { name: this.gst.settings.restaurantName },
+        gstPct: taxed ? this.gst.settings.foodPct : 0,
         sac: this.gst.settings.sac.FOOD,
         gstin: this.gst.settings.gstin || null,
         taxable: sum(kots.map((k) => k.taxable)).toFixed(2),

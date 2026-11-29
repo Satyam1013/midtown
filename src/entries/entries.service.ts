@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { ClientSession, Model, Types } from 'mongoose';
 import { badRequest, notFound } from '../common/errors';
 import { Principal, userObjectId } from '../common/interfaces/principal';
 import { oidOrNull } from '../common/pipes/parse-object-id.pipe';
@@ -16,6 +16,7 @@ import { AuditAction } from '../audit/schemas/audit-log.schema';
 import { DebitCredit, PaymentMode } from '../common/enums';
 import { dec } from '../common/utils/money';
 import { LedgerService } from './ledger.service';
+import { assertStampOrder, entryStamps, STAMP_FIELDS, Stamps } from '../common/stamps';
 import { DayRegisterEntry, EntrySource } from './schemas/day-register-entry.schema';
 
 const ORIGIN: Record<EntrySource, string> = {
@@ -54,7 +55,7 @@ export class EntriesService {
       this.entries.find({ businessDate: date, settlementId: null }).sort({ time: 1, createdAt: 1 }).lean(),
       this.daybook.settlementRows(date),
     ]);
-    return [...rows.map((e) => ({ ...e, source: sourceOf(e), shortfall: e.shortfall ?? null })), ...settled].sort((a: any, b: any) =>
+    return [...rows.map((e) => ({ ...e, ...entryStamps(e), source: sourceOf(e), shortfall: e.shortfall ?? null })), ...settled].sort((a: any, b: any) =>
       (a.time || '').localeCompare(b.time || ''),
     );
   }
@@ -62,6 +63,7 @@ export class EntriesService {
   /** A manual register line, always on the open business day; any businessDate sent is ignored. */
   async create(dto: CreateEntryDto, user: Principal) {
     this.normalize(dto);
+    assertStampOrder(entryStamps(dto));
     const roomId = oidOrNull(dto.roomId);
     await this.assertRoom(roomId);
     const openDate = await this.daybook.openDate();
@@ -89,6 +91,8 @@ export class EntriesService {
     const current = await this.entries.findById(id).lean();
     if (!current) throw notFound('Entry');
     await this.daybook.assertOpenDayFor(user, current.businessDate);
+    const sent = Object.keys(dto).filter((k) => (dto as any)[k] !== undefined);
+    if (sent.length && sent.every((k) => (STAMP_FIELDS as readonly string[]).includes(k))) return this.updateStamps(id, dto, user);
     this.normalize(dto, current);
     const roomId = dto.roomId === undefined ? current.roomId : oidOrNull(dto.roomId);
     await this.assertRoom(dto.roomId === undefined ? null : roomId);
@@ -111,7 +115,11 @@ export class EntriesService {
           if (existing) throw this.ledger.duplicateError(existing._id);
 
           const { amount, roomId: _room, ...fields } = dto;
+          const stampsBefore = entryStamps(entry.toObject());
           entry.set(fields);
+          const stampsAfter = entryStamps(entry.toObject());
+          assertStampOrder(stampsAfter);
+          await this.auditStamps(entry, stampsBefore, stampsAfter, user, session);
           if (dto.guestName !== undefined) entry.guestName = dto.guestName.trim();
           if (dto.roomId !== undefined) entry.roomId = roomId;
           if (amount !== undefined) entry.amount = toD128(amount);
@@ -130,6 +138,39 @@ export class EntriesService {
           return entry;
         }),
       id,
+    );
+  }
+
+  /**
+   * A PATCH that only sets stamps: allowed on any line, also one posted by
+   * check-in or a bill, because it changes no money. Still only while its day is open.
+   */
+  private updateStamps(id: Types.ObjectId, dto: UpdateEntryDto, user: Principal) {
+    return this.tx.run(async ({ session, afterCommit }) => {
+      const entry = await this.entries.findById(id).session(session);
+      if (!entry) throw notFound('Entry');
+      await this.daybook.assertEditable(entry.businessDate, session);
+      const before = entryStamps(entry.toObject());
+      for (const f of STAMP_FIELDS) if (dto[f] !== undefined) entry.set(f, dto[f]);
+      const after = entryStamps(entry.toObject());
+      assertStampOrder(after);
+      await entry.save({ session });
+      await this.auditStamps(entry, before, after, user, session);
+      afterCommit(() => this.events.toHotel('entry.updated', { id: String(entry._id), businessDate: entry.businessDate }));
+      return entry;
+    });
+  }
+
+  private async auditStamps(entry: { _id: Types.ObjectId; stayId?: Types.ObjectId | null; businessDate: string }, before: Stamps, after: Stamps, user: Principal, session: ClientSession) {
+    const changed = STAMP_FIELDS.filter((f) => before[f] !== after[f]);
+    if (!changed.length) return;
+    await this.audit.record(
+      AuditAction.ENTRY_STAMPS_UPDATE,
+      entry.stayId ?? null,
+      userObjectId(user),
+      { entryId: String(entry._id), old: Object.fromEntries(changed.map((f) => [f, before[f]])), new: Object.fromEntries(changed.map((f) => [f, after[f]])) },
+      session,
+      entry.businessDate,
     );
   }
 

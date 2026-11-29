@@ -220,7 +220,7 @@ describe('Room shift', () => {
     // Checkout total after a shift: room charges + food − payments, and no cash entry from the shift.
     expect(await ctx.model('DayRegisterEntry').countDocuments({ stayId: stay.id })).toBe(0);
     const out = (await ctx.api().post(`${V1}/stays/${stay.id}/checkout`).set(staff()).send({}).expect(200)).body.data;
-    expect(out.bill).toEqual({ roomCharges: '6825.00', food: '21.00', adjustments: '0.00', otherCharges: '0.00', payments: '0.00', total: '6846.00' });
+    expect(out.bill).toEqual({ roomCharges: '6825.00', food: '20.00', adjustments: '0.00', otherCharges: '0.00', payments: '0.00', total: '6845.00' });
     expect(await roomStatus('403')).toBe('DIRTY');
     for (const r of ['401', '403']) await ctx.api().patch(`${V1}/rooms/${rooms[r]}/status`).set(staff()).send({ status: 'VACANT' }).expect(200);
   });
