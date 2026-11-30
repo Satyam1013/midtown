@@ -1,10 +1,15 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
-import { ArrayMaxSize, IsArray, IsEnum, IsIn, IsInt, IsMongoId, IsNotEmpty, IsOptional, IsString, MaxLength, Min, IsNumber, IsPositive, Max, ValidateIf } from 'class-validator';
+import { Allow, ArrayMaxSize, IsArray, IsEnum, IsIn, IsInt, IsMongoId, IsNotEmpty, IsOptional, IsString, MaxLength, Min, IsNumber, IsPositive, Max, ValidateIf } from 'class-validator';
 import { IsBusinessDate, IsDecimal } from '../../common/dto/common.dto';
 import { ROOM_FEATURES, RoomCategory, RoomFeature, RoomStatus } from '../schemas/room.schema';
 
 export class CreateRoomDto {
+  /** Accepted and ignored: photos are added with POST /rooms/:id/images and removed with DELETE /rooms/:id/images/:imageId. */
+  @ApiPropertyOptional({ deprecated: true, description: 'Ignored; use POST /rooms/:id/images' })
+  @Allow()
+  images?: unknown;
+
   @ApiProperty({ type: String })
   @IsString() @IsNotEmpty() @MaxLength(10)
   number: string;
@@ -75,6 +80,11 @@ export class CreateRoomDto {
 }
 
 export class UpdateRoomDto {
+  /** Accepted and ignored: photos are added with POST /rooms/:id/images and removed with DELETE /rooms/:id/images/:imageId. */
+  @ApiPropertyOptional({ deprecated: true, description: 'Ignored; use POST /rooms/:id/images' })
+  @Allow()
+  images?: unknown;
+
   /** Allowed only while the room has no stays. */
   @ApiPropertyOptional({ type: String })
   @IsOptional() @IsString() @IsNotEmpty() @MaxLength(10)

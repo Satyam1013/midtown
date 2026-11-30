@@ -92,3 +92,15 @@ describe('Per-room extra guest price and capacity', () => {
     expect(t).toEqual(expect.objectContaining({ beds: expect.any(String), blurb: expect.any(String), size: expect.any(String), sizeSqft: 180, sleeps: 2, additionalGuestPrice: 0 }));
   });
 });
+
+describe('images in the room body', () => {
+  it('is accepted and ignored on create and edit; photos change only through /images', async () => {
+    const admin = () => bearer(ctx.token.ADMIN);
+    const type = (await ctx.api().get(`${V1}/room-types`).set(staff()).expect(200)).body.data[0].id;
+    const created = (await ctx.api().post(`${V1}/rooms`).set(admin()).send({ number: '9901', floor: 9, roomTypeId: type, rate: '1500.00', images: [{ id: 'x', url: 'https://example.com/a.jpg' }] }).expect(201)).body.data;
+    const id = created.id ?? created._id;
+    const edited = (await ctx.api().patch(`${V1}/rooms/${id}`).set(admin()).send({ description: 'Sea view', images: ['https://example.com/b.jpg'] }).expect(200)).body.data;
+    expect(edited.description ?? (await ctx.api().get(`${V1}/rooms/${id}`).set(staff()).expect(200)).body.data.description).toBe('Sea view');
+    expect((await ctx.api().get(`${V1}/rooms/${id}`).set(staff()).expect(200)).body.data.images).toEqual([]);
+  });
+});
