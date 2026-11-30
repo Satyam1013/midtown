@@ -387,15 +387,18 @@ export class StaysService {
           const newRate = toD128(nightlyRate(room!, dto.guests));
           const nightsBefore = this.nightsUpTo(stay, effective);
           const before = { guests: stay.guests ?? 1, rate: stay.rate };
+          const chargesBefore = await this.chargesTotal(stay._id, session);
           await this.splitTail(stay, segments, nightsBefore, { ...this.last(segments), guests: dto.guests, rate: newRate }, session);
           stay.guests = dto.guests;
           stay.rate = newRate;
+          const balanceEffect = toD128((await this.chargesTotal(stay._id, session)).minus(chargesBefore));
           await this.audit.record(
             AuditAction.GUEST_COUNT_CHANGE,
             stay._id,
             userObjectId(user),
-            { from: before, to: { guests: dto.guests, rate: newRate }, effective, nightsBefore },
+            { from: before, to: { guests: dto.guests, rate: newRate }, effective, nightsBefore, nightsLeft: stay.nights - nightsBefore, time: dto.payment?.time ?? this.dates.nowTime(), balanceEffect },
             session,
+            openDate,
           );
         }
 
@@ -406,10 +409,21 @@ export class StaysService {
           if (tailNights < 1) {
             throw badRequest('INVALID_STAY_DATES', 'Check-out is before the nights already moved to another room or rate');
           }
+          const chargesBefore = await this.chargesTotal(stay._id, session);
+          const was = { checkOut: stay.checkOut, nights: stay.nights };
           tail.nights = tailNights;
           await this.writeSegmentLine(stay, tail, session);
           stay.checkOut = checkOut;
           stay.nights = nights;
+          // Recorded from now on; extensions made before this weren't logged.
+          await this.audit.record(
+            AuditAction.STAY_EXTENDED,
+            stay._id,
+            userObjectId(user),
+            { from: was, to: { checkOut, nights }, rate: tail.rate, time: this.dates.nowTime(), balanceEffect: toD128((await this.chargesTotal(stay._id, session)).minus(chargesBefore)) },
+            session,
+            openDate,
+          );
         }
         // Stamps: stored as given (null clears); no nights, money or folio change.
         for (const f of ['checkInDate', 'checkInTime', 'checkOutTime'] as const) {
@@ -490,6 +504,7 @@ export class StaysService {
       const oldRate = this.last(segments).rate;
       const newRate = toD128(nightlyRate(room!, dto.guests));
       const adjustment = dec(newRate).minus(dec(oldRate)).times(nightsLeft);
+      const chargesBefore = await this.chargesTotal(stay._id, session);
       if (nightsLeft > 0) {
         await this.splitTail(stay, segments, stayed, { ...this.last(segments), guests: dto.guests, rate: newRate }, session);
       }
@@ -497,6 +512,8 @@ export class StaysService {
       stay.rate = newRate;
       stay.roomCharges = segments as any;
       await stay.save({ session });
+      // What the balance actually moved by, GST included.
+      const balanceEffect = toD128((await this.chargesTotal(stay._id, session)).minus(chargesBefore));
 
       const customer = dto.phone?.trim()
         ? await this.customers.forVisit({ name: dto.name, phone: dto.phone }, session)
@@ -524,7 +541,7 @@ export class StaysService {
         AuditAction.GUEST_ADDED,
         stay._id,
         userObjectId(user),
-        { guestId: guest._id, customerId: customer?._id ?? null, from: { guests: current, rate: oldRate }, to: { guests: dto.guests, rate: newRate }, date, time: dto.time ?? null, nightsLeft, adjustment: toD128(adjustment) },
+        { guestId: guest._id, guestName: guest.name, customerId: customer?._id ?? null, from: { guests: current, rate: oldRate }, to: { guests: dto.guests, rate: newRate }, date, time: dto.time ?? null, nightsLeft, adjustment: toD128(adjustment), balanceEffect },
         session,
       );
       afterCommit(() => {
@@ -576,6 +593,7 @@ export class StaysService {
         throw badRequest('RATE_MISMATCH', `The rate for ${dto.guests} guest${dto.guests === 1 ? '' : 's'} is ${dec(newRate).toFixed(2)}, not ${dec(dto.rate).toFixed(2)}`);
       }
       const adjustment = dec(newRate).minus(dec(oldRate)).times(nightsLeft);
+      const chargesBefore = await this.chargesTotal(stay._id, session);
       if (nightsLeft > 0) {
         await this.splitTail(stay, segments, stayed, { ...this.last(segments), guests: dto.guests, rate: newRate }, session);
       }
@@ -583,12 +601,15 @@ export class StaysService {
       stay.rate = newRate;
       stay.roomCharges = segments as any;
       await stay.save({ session });
+      // What the balance actually moved by, GST included.
+      const balanceEffect = toD128((await this.chargesTotal(stay._id, session)).minus(chargesBefore));
 
       const removedAt = new Date();
       if (guest) {
         guest.removedAt = removedAt;
         guest.removedByUserId = userObjectId(user);
         guest.removedReason = dto.reason?.trim() || null;
+        guest.removedOn = date;
         await guest.save({ session });
       }
       await this.audit.record(
@@ -604,6 +625,7 @@ export class StaysService {
           time: dto.time ?? null,
           nightsLeft,
           adjustment: toD128(adjustment),
+          balanceEffect,
           reason: dto.reason ?? null,
         },
         session,
@@ -664,6 +686,7 @@ export class StaysService {
       const adjustment = toD128(diff.times(nightsLeft));
       const kind = diff.gt(0) ? ShiftKind.UPGRADE : diff.lt(0) ? ShiftKind.DOWNGRADE : ShiftKind.SAME;
 
+      const chargesBefore = await this.chargesTotal(stay._id, session);
       await this.splitTail(
         stay,
         segments,
@@ -677,6 +700,7 @@ export class StaysService {
       stay.rate = newRate;
       stay.roomCharges = segments as any;
       await stay.save({ session });
+      const balanceEffect = toD128((await this.chargesTotal(stay._id, session)).minus(chargesBefore));
 
       const [record] = await this.shifts.create(
         [
@@ -709,7 +733,7 @@ export class StaysService {
         AuditAction.ROOM_SHIFT,
         stay._id,
         userObjectId(user),
-        { shiftId: record._id, requestId: request?._id ?? null, managerInitiated: !request, from: before, to: { roomId: target._id, guests: dto.guests, rate: newRate }, nightsBefore, nightsLeft, adjustment, kind },
+        { shiftId: record._id, requestId: request?._id ?? null, managerInitiated: !request, from: { ...before, roomNumber: from?.number ?? null }, to: { roomId: target._id, roomNumber: target.number, guests: dto.guests, rate: newRate }, nightsBefore, nightsLeft, adjustment, kind, time: dto.time, balanceEffect },
         session,
       );
 
@@ -944,7 +968,7 @@ export class StaysService {
       [{ stayId: stay._id, source: FolioSource.ADJUSTMENT, section: adj.section, head: `${label}: ${adj.reason.trim()}`, amount: sign(b.total), gstPct: pct, taxable: sign(b.taxable), cgst: sign(b.cgst), sgst: sign(b.sgst) }],
       { session },
     );
-    await this.audit.record(AuditAction.STAY_ADJUSTMENT, stay._id, userObjectId(user), { folioLineId: line._id, ...adj }, session, businessDate);
+    await this.audit.record(AuditAction.STAY_ADJUSTMENT, stay._id, userObjectId(user), { folioLineId: line._id, ...adj, balanceEffect: line.amount }, session, businessDate);
   }
 
   /** The check-out as the app reads it, also used to answer a retried request. */
@@ -1021,6 +1045,17 @@ export class StaysService {
       },
       session,
     );
+  }
+
+  /** Everything charged on the stay (room, food, services, adjustments), payments left out. */
+  private async chargesTotal(stayId: Types.ObjectId, session: ClientSession) {
+    const [row] = await this.folioLines
+      .aggregate<{ total: Types.Decimal128 }>([
+        { $match: { stayId, source: { $nin: [FolioSource.PAYMENT, FolioSource.REFUND, FolioSource.CREDIT] } } },
+        { $group: { _id: null, total: { $sum: '$amount' } } },
+      ])
+      .session(session);
+    return dec(row?.total);
   }
 
   /** The stay's segments; a stay from before segments gets one built from its TARIFF line. */

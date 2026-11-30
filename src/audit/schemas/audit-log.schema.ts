@@ -44,6 +44,9 @@ export enum AuditAction {
   ENTRY_STAMPS_UPDATE = 'ENTRY_STAMPS_UPDATE',
   ONLINE_ORDER_UPDATE = 'ONLINE_ORDER_UPDATE',
   GUEST_REMOVED = 'GUEST_REMOVED',
+  STAY_EXTENDED = 'STAY_EXTENDED',
+  MENU_UPDATE = 'MENU_UPDATE',
+  MENU_DELETE = 'MENU_DELETE',
 }
 
 @Schema({ collection: 'audit_logs', timestamps: true })

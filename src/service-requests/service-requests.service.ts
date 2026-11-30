@@ -53,7 +53,7 @@ export class ServiceRequestsService {
 
   async list(q: RequestQueryDto) {
     const { page, limit, skip } = pageOf(q);
-    const filter = q.status ? { status: q.status } : {};
+    const filter: Record<string, unknown> = { ...(q.status ? { status: q.status } : {}), ...(q.stayId ? { stayId: new Types.ObjectId(q.stayId) } : {}) };
     const [items, total] = await Promise.all([
       this.requests.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
       this.requests.countDocuments(filter),

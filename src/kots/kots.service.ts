@@ -92,6 +92,7 @@ export class KotsService {
     const waiterName = new Map(waiters.map((w) => [String(w._id), w.name]));
     const rows = (await withStayLabels(this.stays, items)).map((k) => ({
       ...k,
+      items: k.items.map((it) => ({ menuItemId: it.menuItemId ?? null, name: it.name, qty: it.qty, price: it.price, category: it.category ?? '', note: it.note ?? '' })),
       displayNumber: kotLabel(k.number),
       waiterName: k.waiterId ? (waiterName.get(String(k.waiterId)) ?? null) : null,
     }));
@@ -278,13 +279,16 @@ export class KotsService {
 
   /** Prices come from the menu in the database, whatever the client believes. */
   private async priceItems(items: KotItemDto[], session: ClientSession) {
-    const menu = await this.menu.find({ _id: { $in: items.map((i) => i.menuItemId) } }).session(session).lean();
+    // Deleted items are read too, only to name them in the refusal.
+    const menu = await this.menu.find({ _id: { $in: items.map((i) => i.menuItemId) } }).setOptions({ withDeleted: true }).session(session).lean();
     const byId = new Map(menu.map((m) => [String(m._id), m]));
     return items.map((item) => {
       const dish = byId.get(item.menuItemId);
       if (!dish) throw notFound('Menu item');
+      if ((dish as any).deletedAt) throw conflict('ITEM_DELETED', `${dish.name} has been removed from the menu`);
       if (!dish.available) throw conflict('ITEM_UNAVAILABLE', `${dish.name} is not available right now`);
-      return { menuItemId: dish._id, name: dish.name, price: dish.price, qty: item.qty, note: item.note ?? '' };
+      // A snapshot: later menu edits never change this KOT or its bill.
+      return { menuItemId: dish._id, name: dish.name, price: dish.price, category: dish.category, qty: item.qty, note: item.note ?? '' };
     });
   }
 }

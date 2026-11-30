@@ -5,11 +5,12 @@ import { FolioModule } from '../folio/folio.module';
 import { DaybookModule } from '../daybook/daybook.module';
 import { EntriesModule } from '../entries/entries.module';
 import { StaysController } from './stays.controller';
+import { StaySummaryService } from './stay-summary.service';
 import { StayViewService } from './stay-view.service';
 import { StaysService } from './stays.service';
 import { StayBillService } from './stay-bill.service';
 
-@Module({ imports: [FolioModule, DaybookModule, EntriesModule], controllers: [StaysController], providers: [StaysService, StayViewService, StayBillService], exports: [StaysService, StayViewService, StayBillService] })
+@Module({ imports: [FolioModule, DaybookModule, EntriesModule], controllers: [StaysController], providers: [StaysService, StayViewService, StayBillService, StaySummaryService], exports: [StaysService, StayViewService, StayBillService] })
 export class StaysModule implements OnModuleInit {
   constructor(@InjectConnection() private readonly connection: Connection) {}
 

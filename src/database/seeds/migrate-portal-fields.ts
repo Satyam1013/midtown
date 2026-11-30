@@ -13,7 +13,7 @@ const log = new Logger('Migrate');
 const FIELDS: Record<string, string[]> = {
   stays: ['checkInDate', 'checkInTime', 'checkOutDate', 'checkOutTime'],
   day_register_entries: ['checkInDate', 'checkInTime', 'checkOutDate', 'checkOutTime'],
-  stay_guests: ['removedAt', 'removedByUserId', 'removedReason'],
+  stay_guests: ['removedAt', 'removedByUserId', 'removedReason', 'removedOn'],
 };
 
 async function main() {

@@ -35,6 +35,11 @@ export class RequestQueryDto extends PageQueryDto {
   @IsOptional() @IsEnum(ServiceRequestStatus)
   @ApiPropertyOptional({ enum: ServiceRequestStatus })
   status?: ServiceRequestStatus;
+
+  /** Every request of this stay, from any day. */
+  @IsOptional() @IsMongoId()
+  @ApiPropertyOptional({ type: String })
+  stayId?: string;
 }
 
 export class ChargeRequestDto {

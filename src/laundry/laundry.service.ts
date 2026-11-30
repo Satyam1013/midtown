@@ -200,7 +200,11 @@ export class LaundryService {
     const filter: Record<string, unknown> = {};
     if (q.status) filter.status = q.status;
     if (q.stayId) filter.stayId = new Types.ObjectId(q.stayId);
-    if (user.role === Role.ADMIN) {
+    // ?stayId= of a stay still in house: every order of it, from any day (room screen, checkout bill).
+    const inHouseStay = q.stayId ? await this.stays.exists({ _id: q.stayId, status: StayStatus.IN_HOUSE }) : null;
+    if (inHouseStay) {
+      // No date filter.
+    } else if (user.role === Role.ADMIN) {
       if (q.date) filter.businessDate = q.date;
     } else {
       const open = await this.daybook.openDate();

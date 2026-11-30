@@ -67,7 +67,12 @@ export class CustomerCreditService {
     return { entry, creditBalance: customer.creditBalance, receipt: null };
   }
 
-  /** A PAYMENT: reduces the balance (never below 0) and posts a receipt on the open business day. */
+  /**
+   * A PAYMENT: reduces the balance (never below 0) and posts a receipt on the open
+   * business day. The due check and the decrement are one conditional update inside
+   * the transaction, which write-locks the customer: of two payments racing for the
+   * same due, the second sees the lowered balance and is refused.
+   */
   private async payment(customerId: Types.ObjectId, dto: CreditEntryDto, user: Principal, session: ClientSession) {
     const businessDate = await this.daybook.requireOpenDay(session);
     const amount = toD128(dto.amount);
@@ -79,7 +84,9 @@ export class CustomerCreditService {
     if (!customer) {
       const c = await this.customers.findById(customerId).session(session).lean();
       if (!c) throw notFound('Customer');
-      throw conflict('CREDIT_EXCEEDED', `The customer owes only ${dec(c.creditBalance).toFixed(2)}`);
+      const due = dec(c.creditBalance ?? 0);
+      if (!due.gt(0)) throw conflict('NO_CREDIT_DUE', 'No Credit Due currently. Receive payment only on the Due Credit.');
+      throw conflict('CREDIT_EXCEEDED', `The amount is more than the due credit. Due now: ₹${due.toFixed(2)}`);
     }
     const time = dto.time ?? this.dates.nowTime();
     const receipt = await this.ledger.post(

@@ -53,6 +53,10 @@ export class StayGuest {
 
   @Prop({ type: String, default: null })
   removedReason: string | null;
+
+  /** The date the guest left (the removal's businessDate). */
+  @Prop({ type: String, default: null })
+  removedOn: string | null;
 }
 
 export type StayGuestDocument = HydratedDocument<StayGuest>;

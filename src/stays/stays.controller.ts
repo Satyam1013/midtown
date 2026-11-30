@@ -7,6 +7,7 @@ import { Principal } from '../common/interfaces/principal';
 import { ParseObjectIdPipe } from '../common/pipes/parse-object-id.pipe';
 import { AddGuestDto, BillPrintDto, BillTaxDto, RemoveGuestDto, CheckInDto, CheckOutDto, ShiftRoomDto, UpdateStayDto, VoidStayDto } from './dto/stay.dto';
 import { StayBillService } from './stay-bill.service';
+import { StaySummaryService } from './stay-summary.service';
 import { StaysService } from './stays.service';
 
 @ApiTags('Stays')
@@ -17,6 +18,7 @@ export class StaysController {
   constructor(
     private readonly stays: StaysService,
     private readonly bills: StayBillService,
+    private readonly summaries: StaySummaryService,
   ) {}
 
   /** The guest bill: STAY / FOOD / OTHER sections with CGST + SGST. Provisional until check-out. */
@@ -51,6 +53,12 @@ export class StaysController {
   @Get('in-house')
   inHouse() {
     return this.stays.inHouse();
+  }
+
+  /** Guests (removed ones too), payments and price changes of a stay. Read only; arrays are never missing. */
+  @Get(':id/summary')
+  summary(@Param('id', ParseObjectIdPipe) id: Types.ObjectId) {
+    return this.summaries.summary(id);
   }
 
   /** One stay as the apps read it, with billTax (null until saved). */

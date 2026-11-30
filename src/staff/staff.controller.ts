@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service';
 import { AuditAction } from '../audit/schemas/audit-log.schema';
 import { CurrentUser } from '../common/decorators';
@@ -9,7 +9,8 @@ import { Model, Types } from 'mongoose';
 import { Expense } from '../expenses/schemas/expense.schema';
 import { notFound } from '../common/errors';
 import { ParseObjectIdPipe } from '../common/pipes/parse-object-id.pipe';
-import { sum } from '../common/utils/money';
+import { dec, sum } from '../common/utils/money';
+import { SALARY_ADVANCE } from '../expenses/expenses.service';
 import { AdminOnly, Roles } from '../common/decorators';
 import { ALL_STAFF, MANAGEMENT } from '../common/enums';
 import { badRequest } from '../common/errors';
@@ -36,15 +37,27 @@ export class StaffController {
     return this.staff.find().sort({ name: 1 }).lean();
   }
 
-  /** Salary advances paid to this staff member (expenses with their staffId), newest first, and the total. */
+  /**
+   * Salary advances paid to this staff member. `items`: "Salary advance" expenses
+   * with their staffId, in `?month=YYYY-MM` when given (whatever day the app is
+   * viewing), at the amount actually paid; one on credit counts only once paid.
+   * `advances` and `total` (every expense with their staffId) are kept for older apps.
+   */
   @Roles(...MANAGEMENT)
   @Get(':id/advances')
-  async advances(@Param('id', ParseObjectIdPipe) id: Types.ObjectId) {
+  async advances(@Param('id', ParseObjectIdPipe) id: Types.ObjectId, @Query('month') month?: string) {
+    if (month !== undefined && !/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw badRequest('INVALID_MONTH', 'month must be YYYY-MM, e.g. 2026-11');
     // Past advances of deleted staff still resolve.
     const member = await this.staff.findById(id).setOptions({ withDeleted: true }).lean();
     if (!member) throw notFound('Staff');
     const items = await this.expenses.find({ staffId: id }).sort({ businessDate: -1, time: -1 }).lean();
+    const paidOf = (x: (typeof items)[number]) => (x.onCredit ? dec(x.paidAmount ?? 0) : dec(x.amount));
+    const inMonth = items
+      .filter((x) => (x.head ?? '').trim().toLowerCase() === SALARY_ADVANCE.toLowerCase())
+      .filter((x) => !month || x.businessDate.startsWith(`${month}-`))
+      .filter((x) => paidOf(x).gt(0));
     return {
+      items: inMonth.map((x) => ({ id: x._id, amount: paidOf(x).toFixed(2), businessDate: x.businessDate })),
       staffId: String(id),
       name: member.name,
       salary: member.salary,

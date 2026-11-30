@@ -870,3 +870,45 @@ New KOTs and table bills: `total` = Σ `qty × price`; `taxable` = total, `cgst`
 ### Names
 
 Server-generated text says **Hotel Midtown** (bills, report exports) and **Jayka The Restaurant** (table bills). `HOTEL_NAME` and `RESTAURANT_NAME` override them.
+
+## Portal changes, phase 2
+
+Run once after deploy, **before anyone edits a menu item**: `npm run migrate:kot-item-categories`, then `npm run migrate:portal-fields` again (it now also covers `stay_guests.removedOn`). Both are idempotent.
+
+### Account transfer
+
+`ACCOUNT_TRANSFER` is a payment mode everywhere a mode is accepted (`PATCH /stays/:id` payments, checkout, `PATCH /entries/:id`, and others). It is returned as is by the day book, register, entries and customer payment history. It counts in receipts (`credits`, report totals) like `BANK`, and never in expected cash at day close.
+
+### Stay summary
+
+`GET /stays/:id/summary` (read only, 404 for an unknown stay) returns `{ guests, payments, changes }`. All three are always arrays.
+
+- `guests`: the main guest first, then each added guest, removed ones too. Fields: `id`, `name`, `phone`, `isPrimary`, `documentType` (no ID number or file link), `addedAt` and `removedAt` (dates).
+- `payments`: advances (`ADVANCE`), part payments (`PART_PAYMENT`), refunds (`REFUND`, `dc: DEBIT`) and check-out payments (`CHECKOUT`), in the order they were taken. Voided or deleted lines are left out. "Paid so far" = Σ CREDIT − Σ DEBIT.
+- `changes`: oldest first. Each has `kind`, `label`, `amount` (signed effect on the balance, GST included), `fromRate`/`toRate` (rate changes only), `businessDate`, `time`, `byName` and `estimated`.
+  - Kinds: `GUEST_ADDED`, `GUEST_REMOVED`, `ROOM_SHIFT`, `GUEST_COUNT_CHANGE` (Edit stay), `EXTRA_NIGHTS` (check-out date changed; also when shortened), `DISCOUNT`, `HALF_DAY`, `COMPLIMENTARY`.
+  - `estimated: true`: a change from before this release, whose amount is worked out from what was logged.
+
+`GET /kots?stayId=`, `GET /service-requests?stayId=` (new filter) and `GET /laundry/orders?stayId=` return every record of an in-house stay, from any day.
+
+### Customer credit payments
+
+`POST /customers/:id/credit` with `kind: "PAYMENT"`:
+
+- `409 NO_CREDIT_DUE` when nothing is due: "No Credit Due currently. Receive payment only on the Due Credit."
+- `409 CREDIT_EXCEEDED` when the amount is above the due. The message states the due.
+
+Two payments at once can't overpay.
+
+### Salary advances for one staff member
+
+`GET /staff/:id/advances?month=YYYY-MM` returns `items: [{ id, amount, businessDate }]`: "Salary advance" expenses of that member in that month, at the amount paid. It is `[]` when there are none and `400 INVALID_MONTH` for a bad month. `advances` and `total` are still returned for older screens. `GET /attendance?from&to&staffId` returns every row in the range (up to 366 days).
+
+### Menu edit and delete
+
+- `PATCH /menu/:id` takes `name`, `description`, `price` (> 0), `category` (free text), `isVeg`, `available` and `photoUrl`. Omitted means kept; `photoUrl: null` removes the photo. Same name rule as create (`409 MENU_ITEM_EXISTS`). Returns the item.
+- `DELETE /menu/:id` returns 204. It is a soft delete: the item leaves `GET /menu`, and its name can be used again.
+- A new KOT with a deleted item is `409 ITEM_DELETED`, and the message names the item.
+- KOT lines keep their own `name`, `price` and `category`, so edits and deletes never change past KOTs or bills.
+- `GET /kots` items: `menuItemId`, `name`, `qty`, `price`, `category`.
+- Edits and deletes are audited with old and new values.

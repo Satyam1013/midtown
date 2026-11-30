@@ -26,6 +26,8 @@ export enum PaymentMode {
   UPI = 'UPI',
   CARD = 'CARD',
   BANK = 'BANK',
+  /** Money sent straight to the hotel's account at check-out. Not cash: counted in receipts like BANK, never in cash in hand. */
+  ACCOUNT_TRANSFER = 'ACCOUNT_TRANSFER',
 }
 
 export enum DebitCredit {

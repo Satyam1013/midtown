@@ -37,6 +37,10 @@ export class KotItem {
   @Prop(money())
   price: Types.Decimal128;
 
+  /** The menu category when ordered; '' on lines from before it was stored, until migrated. */
+  @Prop({ type: String, default: '' })
+  category: string;
+
   @Prop({ required: true, min: 1 })
   qty: number;
 
