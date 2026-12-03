@@ -912,3 +912,42 @@ Two payments at once can't overpay.
 - KOT lines keep their own `name`, `price` and `category`, so edits and deletes never change past KOTs or bills.
 - `GET /kots` items: `menuItemId`, `name`, `qty`, `price`, `category`.
 - Edits and deletes are audited with old and new values.
+
+## Portal changes, phase 4
+
+### Guest address and GSTIN at check-in
+
+`POST /stays` also takes `guestAddress` (≤ 500 characters, trimmed) and `guestGstin` (uppercased, a valid 15-character GSTIN). Both are optional; blank means none.
+
+- **Stored on the stay as given.** They are returned as `guestAddress` / `guestGstin` on the stay, `GET /stays/:id` and `currentStay` in `GET /rooms`.
+- **Profile copy.** A non-empty value is also copied to the customer (`address`, `gstin`). A blank never erases the profile. `PATCH /customers/:id` takes `address` and `gstin`, and there a blank or `null` clears them.
+- **No effect on tax.** No amount changes.
+- **Errors.** An invalid GSTIN or a too-long address returns `400 VALIDATION_ERROR` with a readable message.
+
+### Picking an existing customer
+
+- **Search.** `GET /customers?q=<text>&limit=20` searches every customer by part of the name (any case) or phone. `search=` still works.
+- **Fields.** Search results, `GET /customers/:id` and `GET /customers/lookup` return `id`, `name`, `phone`, `address`, `gstin`, `lastVehicle`, `visits` and `hasDocument`. Detail and lookup also return `documents[]`.
+- **Check-in.** `POST /stays` with `customerId` uses that customer; no new one is made, even if the name or phone was edited. An unknown id returns `404`.
+- **Added guests.** `POST /stays/:id/guests` takes an optional `customerId`. It returns `guest.customerId`, and a guest with only a name now gets a customer too.
+
+### Half day attendance
+
+- **Marking.** `PUT /attendance` and `/attendance/bulk` accept `mark: "H"` (or `HALF_DAY`). `GET /attendance` returns `"H"`. The date rules are unchanged.
+- **Monthly summary.** `GET /attendance/summary?month=YYYY-MM[&staffId=]` returns per staff `present`, `halfDays`, `absent`, `leave` and `presentDays`. A half day counts 0.5 in `presentDays`.
+- **Report.** The staff report shows "Half day".
+
+### ID documents (up to 3 per customer)
+
+`POST /customers/:id/documents` is still **multipart**: field `file`, plus `type`, `label` (≤ 60 characters, optional), `number` and `fileName` (optional).
+
+- **Labels.**
+  - Several documents may share a `type`.
+  - A label is unique per customer, ignoring case. Posting an existing label replaces that document; the response has `replaced: true`.
+  - With no label, the type's name is used: "Aadhaar", "PAN card", "Driving licence", "Passport", "Voter ID" or "Other document".
+- **Limit.** A fourth distinct label returns `400 DOCUMENT_LIMIT`: "A customer can have only 3 documents". Parallel uploads can't get past it. The minimum of 2 is not checked by the server.
+- **Upload response.** The saved document, plus `replaced`, `documents[]` and `hasDocument`.
+- **Document fields.** Each document has `id`, `type`, `label`, `number`, `fileUrl`, `fileName` and `createdAt`.
+  - `number` is masked, `XXXX` + the last 4 characters. The full number is never returned.
+  - `fileUrl` is a 5-minute signed link.
+- **`fileUrl` in the request is not accepted.** ID documents are private, so the file itself must be uploaded. A JSON body with only `fileUrl` returns `400 FILE_REQUIRED`.

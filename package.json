@@ -25,7 +25,8 @@
     "migrate:kot-dates": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-kot-dates.ts",
     "migrate:images-to-spaces": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-images-to-spaces.ts",
     "migrate:portal-fields": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-portal-fields.ts",
-    "migrate:kot-item-categories": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-kot-item-categories.ts"
+    "migrate:kot-item-categories": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-kot-item-categories.ts",
+    "migrate:phase4": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-phase4.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1175.0",

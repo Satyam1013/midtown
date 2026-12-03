@@ -33,6 +33,13 @@ export class Customer {
   @Prop({ type: String, default: '' })
   notes: string;
 
+  /** Latest address given (check-in or profile edit). Stays keep their own copy. */
+  @Prop({ type: String, trim: true, default: null })
+  address: string | null;
+
+  @Prop({ type: String, trim: true, default: null })
+  gstin: string | null;
+
   /** What the customer owes the hotel (udhaar). Changed only with a credit entry, in the same transaction. */
   @Prop(money({ required: false, default: () => Types.Decimal128.fromString('0') }))
   creditBalance: Types.Decimal128;

@@ -256,7 +256,10 @@ export class StaysService {
       // Any rate the app sent is ignored. A booked room is charged what was booked
       // (later tariff changes don't apply); a walk-in is charged the room's own prices.
       const { guests, rate, lineId } = await this.checkInRate(room, dto, session);
-      const customer = await this.customers.forVisit({ customerId: dto.customerId, name: dto.guestName, phone: dto.phone }, session);
+      const customer = await this.customers.forVisit(
+        { customerId: dto.customerId, name: dto.guestName, phone: dto.phone, address: dto.guestAddress, gstin: dto.guestGstin },
+        session,
+      );
 
       const [stay] = await this.stays.create(
         [
@@ -265,6 +268,8 @@ export class StaysService {
             guestName: dto.guestName.trim(),
             phone: normalizePhone(dto.phone),
             vehicle: dto.vehicle || null,
+            guestAddress: dto.guestAddress ?? null,
+            guestGstin: dto.guestGstin ?? null,
             checkIn,
             checkOut,
             nights,
@@ -515,8 +520,9 @@ export class StaysService {
       // What the balance actually moved by, GST included.
       const balanceEffect = toD128((await this.chargesTotal(stay._id, session)).minus(chargesBefore));
 
-      const customer = dto.phone?.trim()
-        ? await this.customers.forVisit({ name: dto.name, phone: dto.phone }, session)
+      // Any guest with a name, phone or picked customer gets a customer, so their ID documents can be attached.
+      const customer = dto.customerId || dto.phone?.trim() || dto.name?.trim()
+        ? await this.customers.forVisit({ customerId: dto.customerId, name: dto.name, phone: dto.phone }, session)
         : null;
       const [guest] = await this.stayGuests.create(
         [

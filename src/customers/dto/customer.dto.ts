@@ -1,9 +1,9 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { IsEmail, IsEnum, IsIn, IsInt, IsMongoId, IsOptional, IsString, Max, MaxLength, Min, ValidateIf } from 'class-validator';
 import { DocumentType } from '../schemas/customer-document.schema';
 import { CreditKind } from '../schemas/customer-credit-entry.schema';
-import { IsBusinessDate, IsClockTime, IsDecimal } from '../../common/dto/common.dto';
+import { IsAddress, IsBusinessDate, IsClockTime, IsDecimal, IsGstin } from '../../common/dto/common.dto';
 import { PaymentMode } from '../../common/enums';
 
 export class LookupQueryDto {
@@ -13,6 +13,12 @@ export class LookupQueryDto {
 }
 
 export class CustomerListQueryDto {
+  /** Case-insensitive part of the name or phone; searches every customer. */
+  @ApiPropertyOptional({ type: String })
+  @IsOptional() @IsString() @MaxLength(60)
+  q?: string;
+
+  /** Same as `q` (older clients). */
   @ApiPropertyOptional({ type: String })
   @IsOptional() @IsString() @MaxLength(60)
   search?: string;
@@ -62,6 +68,16 @@ export class UpdateCustomerDto {
   @ApiPropertyOptional({ type: String })
   @IsOptional() @IsString() @MaxLength(1000)
   notes?: string;
+
+  /** Blank or null clears it. */
+  @ApiPropertyOptional({ type: String, nullable: true, maxLength: 500 })
+  @IsAddress()
+  address?: string | null;
+
+  /** Blank or null clears it. */
+  @ApiPropertyOptional({ type: String, nullable: true })
+  @IsGstin()
+  gstin?: string | null;
 }
 
 export class MergeCustomerDto {
@@ -72,12 +88,28 @@ export class MergeCustomerDto {
 
 export class UploadDocumentDto {
   @ApiProperty({ enum: DocumentType })
-  @IsEnum(DocumentType)
+  @IsEnum(DocumentType, { message: 'type must be one of AADHAAR, DRIVING_LICENCE, PASSPORT, VOTER_ID, PAN, OTHER' })
   type: DocumentType;
+
+  /** "Aadhaar front", "PAN card"… Unique per customer, ignoring case: the same label replaces that document. Defaults to the type's name. */
+  @ApiPropertyOptional({ type: String, maxLength: 60 })
+  @IsOptional() @IsString() @Transform(({ value }) => (typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : value))
+  @MaxLength(60, { message: 'The label can be at most 60 characters' })
+  label?: string;
 
   @ApiPropertyOptional({ type: String })
   @IsOptional() @IsString() @MaxLength(40)
   number?: string;
+
+  /** Overrides the uploaded file's own name. */
+  @ApiPropertyOptional({ type: String })
+  @IsOptional() @IsString() @MaxLength(200)
+  fileName?: string;
+
+  /** Not accepted: ID documents are private, so the file itself must be uploaded (multipart field `file`). */
+  @ApiPropertyOptional({ type: String, deprecated: true })
+  @IsOptional() @IsString() @MaxLength(2000)
+  fileUrl?: string;
 }
 
 export class SignedLinkQueryDto {

@@ -124,7 +124,7 @@ export class ReportsService {
           { $sort: { name: 1 } },
           { $lookup: { from: 'attendance', let: { staff: '$_id' }, pipeline: [{ $match: { $expr: { $eq: ['$staffId', '$$staff'] }, businessDate: date, deletedAt: null } }], as: 'mark' } },
           { $set: { mark: { $first: '$mark.mark' } } },
-          { $project: { row: ['$name', '$role', '$shift', num('$salary'), { $switch: { branches: [{ case: { $eq: ['$mark', 'P'] }, then: 'Present' }, { case: { $eq: ['$mark', 'A'] }, then: 'Absent' }, { case: { $eq: ['$mark', 'L'] }, then: 'Leave' }], default: '' } }] } },
+          { $project: { row: ['$name', '$role', '$shift', num('$salary'), { $switch: { branches: [{ case: { $eq: ['$mark', 'P'] }, then: 'Present' }, { case: { $eq: ['$mark', 'A'] }, then: 'Absent' }, { case: { $eq: ['$mark', 'L'] }, then: 'Leave' }, { case: { $eq: ['$mark', 'H'] }, then: 'Half day' }], default: '' } }] } },
         ]));
       case 'receivables':
         return this.table('Customer receivables', date, ['Customer', 'Phone', 'Outstanding', '0-30 days', '31-60 days', '61-90 days', '90+ days', 'Oldest unpaid since'], await this.receivables(date));

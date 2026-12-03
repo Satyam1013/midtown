@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { createHmac, timingSafeEqual } from 'crypto';
-import { Model, Types } from 'mongoose';
+import { ClientSession, Model, Types } from 'mongoose';
 import { BlobStoreService } from '../files/blob-store.service';
 import { AuditService } from '../audit/audit.service';
 import { AuditAction } from '../audit/schemas/audit-log.schema';
@@ -36,6 +36,38 @@ export function sniffMime(buf: Buffer): string | null {
 
 const last4 = (n: string | null) => (n ? n.replace(/\s/g, '').slice(-4) : null);
 
+export const MAX_DOCUMENTS = 3;
+
+const TYPE_LABELS: Record<DocumentType, string> = {
+  [DocumentType.AADHAAR]: 'Aadhaar',
+  [DocumentType.DRIVING_LICENCE]: 'Driving licence',
+  [DocumentType.PASSPORT]: 'Passport',
+  [DocumentType.VOTER_ID]: 'Voter ID',
+  [DocumentType.PAN]: 'PAN card',
+  [DocumentType.OTHER]: 'Other document',
+};
+/** The label for a document sent without one: a readable form of its type. */
+export const defaultLabel = (type: DocumentType | string) => TYPE_LABELS[type as DocumentType] ?? 'Document';
+/** Labels compare ignoring case and repeated spaces. */
+export const labelKey = (label: string) => label.trim().replace(/\s+/g, ' ').toLowerCase();
+/** `label`, or "label 2", "label 3"… if its key is taken. */
+export const uniqueLabel = (label: string, taken: Set<string>) => {
+  const base = label.trim().replace(/\s+/g, ' ');
+  if (!taken.has(labelKey(base))) return base;
+  for (let n = 2; ; n++) {
+    const next = `${base.slice(0, 60 - String(n).length - 1)} ${n}`;
+    if (!taken.has(labelKey(next))) return next;
+  }
+};
+
+export interface UploadDocumentInput {
+  type: DocumentType;
+  label?: string;
+  number?: string;
+  fileName?: string;
+  fileUrl?: string;
+}
+
 @Injectable()
 export class CustomerDocumentsService {
   private readonly key: Buffer;
@@ -51,44 +83,83 @@ export class CustomerDocumentsService {
     this.key = createHmac('sha256', config.getOrThrow<string>('JWT_ACCESS_SECRET')).update('customer-document-links').digest();
   }
 
-  async upload(customerId: Types.ObjectId, type: DocumentType, number: string | undefined, file: UploadedFileLike | undefined, user: Principal) {
-    if (!file?.buffer?.length) throw badRequest('FILE_REQUIRED', 'Attach the document file');
+  /**
+   * Adds a document, or replaces the customer's document with the same label
+   * (ignoring case). At most MAX_DOCUMENTS distinct labels per customer.
+   */
+  async upload(customerId: Types.ObjectId, dto: UploadDocumentInput, file: UploadedFileLike | undefined, user: Principal) {
+    if (!file?.buffer?.length) {
+      if (dto.fileUrl) {
+        throw badRequest('FILE_REQUIRED', 'Upload the document file itself (field "file"). ID documents are kept private, so a link to an uploaded file is not accepted.');
+      }
+      throw badRequest('FILE_REQUIRED', 'Attach the document file');
+    }
     if (file.size > MAX_DOCUMENT_BYTES) throw badRequest('FILE_TOO_LARGE', 'The file is larger than 5 MB');
     const mimeType = sniffMime(file.buffer);
     if (!mimeType) throw badRequest('UNSUPPORTED_FILE', 'Upload a JPG, PNG, WEBP, HEIC image or a PDF');
+    const label = dto.label?.trim() || defaultLabel(dto.type);
+    if (label.length > 60) throw badRequest('VALIDATION_ERROR', 'The label can be at most 60 characters');
+    const key = labelKey(label);
+    const fileName = (dto.fileName?.trim() || file.originalname || 'document').slice(0, 200);
     if (!(await this.customers.exists({ _id: customerId }))) throw notFound('Customer');
 
     // The store can't join the transaction: write the file first, remove it if the record fails.
     const fileId = new Types.ObjectId();
-    await this.blobs.put('documents', fileId, file.buffer, { mimeType, fileName: file.originalname, metadata: { customerId } });
+    await this.blobs.put('documents', fileId, file.buffer, { mimeType, fileName, metadata: { customerId } });
     try {
-      const doc = await this.tx.run(async ({ session }) => {
-        const [created] = await this.documents.create(
-          [
-            {
-              customerId,
-              type,
-              number: number?.trim() || null,
-              fileId,
-              fileName: file.originalname.slice(0, 200),
-              mimeType,
-              size: file.size,
-              uploadedByUserId: userObjectId(user),
-            },
-          ],
-          { session },
-        );
-        await this.customers.updateOne({ _id: customerId }, { $inc: { documentCount: 1 }, $set: { documentType: type } }, { session });
-        await this.audit.record(
-          AuditAction.DOCUMENT_UPLOAD,
-          null,
-          userObjectId(user),
-          { customerId, documentId: created._id, type, fileName: created.fileName, mimeType, size: file.size },
-          session,
-        );
-        return created;
-      });
-      return this.view(doc, user);
+      const write = () =>
+        this.tx.run(async ({ session }) => {
+          const old = await this.documents.findOne({ customerId, labelKey: key }).session(session);
+          // Every upload writes the customer row, so two uploads for one customer can't both
+          // pass the limit: the second hits a write conflict, is retried and sees the first.
+          const counted = await this.customers.updateOne(
+            old ? { _id: customerId } : { _id: customerId, documentCount: { $lt: MAX_DOCUMENTS } },
+            old ? { $set: { documentType: dto.type } } : { $inc: { documentCount: 1 }, $set: { documentType: dto.type } },
+            { session },
+          );
+          if (!counted.matchedCount) {
+            if (!(await this.customers.exists({ _id: customerId }).session(session))) throw notFound('Customer');
+            throw badRequest('DOCUMENT_LIMIT', `A customer can have only ${MAX_DOCUMENTS} documents`);
+          }
+          if (old) await this.documents.updateOne({ _id: old._id }, { $set: { deletedAt: new Date() } }, { session });
+          const [created] = await this.documents.create(
+            [
+              {
+                customerId,
+                type: dto.type,
+                label,
+                labelKey: key,
+                number: dto.number?.trim() || null,
+                fileId,
+                fileName,
+                mimeType,
+                size: file.size,
+                uploadedByUserId: userObjectId(user),
+              },
+            ],
+            { session },
+          );
+          await this.audit.record(
+            AuditAction.DOCUMENT_UPLOAD,
+            null,
+            userObjectId(user),
+            { customerId, documentId: created._id, type: dto.type, label, fileName, mimeType, size: file.size, replacedDocumentId: old?._id ?? null },
+            session,
+          );
+          return { created, old };
+        });
+      let result;
+      try {
+        result = await write();
+      } catch (err: any) {
+        // Two uploads of a new label at once: the loser of the unique index replaces the winner's.
+        if (err?.code !== 11000) throw err;
+        result = await write();
+      }
+      // The replaced ID image is not kept.
+      if (result.old) await this.blobs.delete('documents', result.old.fileId).catch(() => undefined);
+      const documents = await this.list(customerId, user);
+      return { ...this.view(result.created, user), replaced: !!result.old, documents, hasDocument: documents.length > 0 };
     } catch (err) {
       await this.blobs.delete('documents', fileId);
       throw err;
@@ -98,6 +169,25 @@ export class CustomerDocumentsService {
   async list(customerId: Types.ObjectId, user: Principal) {
     const docs = await this.documents.find({ customerId }).sort({ createdAt: -1 }).lean();
     return docs.map((d) => this.view(d, user));
+  }
+
+  /**
+   * Before a merge moves `fromId`'s documents onto `intoId`: any whose label
+   * `intoId` already uses gets the next free number ("Aadhaar front 2").
+   */
+  async relabelForMerge(fromId: Types.ObjectId, intoId: Types.ObjectId, session: ClientSession) {
+    const [moving, staying] = await Promise.all([
+      this.documents.find({ customerId: fromId }).sort({ createdAt: 1 }).session(session).lean(),
+      this.documents.find({ customerId: intoId }).select('label labelKey type').session(session).lean(),
+    ]);
+    const taken = new Set(staying.map((d) => d.labelKey ?? labelKey(d.label || defaultLabel(d.type))));
+    for (const d of moving) {
+      const label = uniqueLabel(d.label || defaultLabel(d.type), taken);
+      taken.add(labelKey(label));
+      if (label !== d.label || labelKey(label) !== d.labelKey) {
+        await this.documents.updateOne({ _id: d._id }, { $set: { label, labelKey: labelKey(label) } }, { session });
+      }
+    }
   }
 
   async remove(customerId: Types.ObjectId, docId: Types.ObjectId, user: Principal) {
@@ -110,7 +200,7 @@ export class CustomerDocumentsService {
         { $inc: { documentCount: -1 }, $set: { documentType: latest?.type ?? null } },
         { session },
       );
-      await this.audit.record(AuditAction.DOCUMENT_DELETE, null, userObjectId(user), { customerId, documentId: docId, type: d.type, fileName: d.fileName }, session);
+      await this.audit.record(AuditAction.DOCUMENT_DELETE, null, userObjectId(user), { customerId, documentId: docId, type: d.type, label: d.label, fileName: d.fileName }, session);
       return d;
     });
     // The ID image itself is not kept once the record is removed.
@@ -133,11 +223,18 @@ export class CustomerDocumentsService {
     return { stream: file.stream, mimeType: doc.mimeType, fileName: doc.fileName, size: doc.size };
   }
 
-  private view(d: { _id: unknown; type: DocumentType; number: string | null; fileName: string; mimeType: string; size: number; createdAt?: Date }, user: Principal) {
+  private view(
+    d: { _id: unknown; type: DocumentType; label?: string | null; number: string | null; fileName: string; mimeType: string; size: number; createdAt?: Date },
+    user: Principal,
+  ) {
+    const tail = last4(d.number);
     return {
       id: d._id,
       type: d.type,
-      numberLast4: last4(d.number),
+      label: d.label || defaultLabel(d.type),
+      // The full ID number is never sent back: only its last 4 characters.
+      number: tail ? `XXXX${tail}` : null,
+      numberLast4: tail,
       fileName: d.fileName,
       mimeType: d.mimeType,
       size: d.size,

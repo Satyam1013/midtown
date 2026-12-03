@@ -23,7 +23,7 @@ import { CustomerCreditService } from './customer-credit.service';
 import { Settlement } from '../stays/schemas/settlement.schema';
 import { settlementRow } from '../stays/settlement-row';
 import { CustomerListQueryDto, UpdateCustomerDto } from './dto/customer.dto';
-import { CustomerDocument } from './schemas/customer-document.schema';
+import { CustomerDocument, DocumentType } from './schemas/customer-document.schema';
 import { Customer } from './schemas/customer.schema';
 import { BusinessDateService } from '../common/services/business-date.service';
 import { stayStamps } from '../stays/stay-view.service';
@@ -68,10 +68,17 @@ export class CustomersService {
    * The upsert on the unique phone index means one customer per phone, even
    * with two check-ins at once.
    */
-  async forVisit(input: { customerId?: string | null; name?: string; phone?: string | null }, session: ClientSession) {
+  async forVisit(
+    input: { customerId?: string | null; name?: string; phone?: string | null; address?: string | null; gstin?: string | null },
+    session: ClientSession,
+  ) {
     const now = new Date();
     const name = (input.name ?? '').trim();
-    const visit = { $inc: { visits: 1 }, $set: { lastVisitAt: now } };
+    // Only non-empty values are copied: a blank one never erases what the profile has.
+    const profile: Record<string, string> = {};
+    if (input.address?.trim()) profile.address = input.address.trim();
+    if (input.gstin?.trim()) profile.gstin = input.gstin.trim().toUpperCase();
+    const visit = { $inc: { visits: 1 }, $set: { lastVisitAt: now, ...profile } };
     let customer;
     if (input.customerId) {
       customer = await this.customers.findOneAndUpdate({ _id: input.customerId }, visit, { new: true, session });
@@ -179,34 +186,67 @@ export class CustomersService {
     await this.customers.updateOne({ _id: customerId }, { $inc: { totalSpent: toD128(amount) } }, { session });
   }
 
-  async lookup(rawPhone: string) {
+  async lookup(rawPhone: string, user: Principal) {
     const phone = customerPhone(rawPhone);
     if (!phone) throw badRequest('INVALID_PHONE', 'Enter a 10-digit phone number');
     const c = await this.customers.findOne({ phone }).lean();
+    if (!c) return { customer: null };
+    const [vehicles, documents] = await Promise.all([this.lastVehicles([c._id]), this.docs.list(c._id, user)]);
+    return { customer: { ...this.card(c, vehicles), documents } };
+  }
+
+  /** The fields check-in needs to pick a customer: shared by search, detail and lookup. */
+  private card(
+    c: { _id: Types.ObjectId; name: string; phone: string | null; address?: string | null; gstin?: string | null; visits: number; documentCount: number; documentType: DocumentType | null },
+    vehicles: Map<string, string | null>,
+  ) {
     return {
-      customer: c
-        ? { id: c._id, name: c.name, phone: c.phone, visits: c.visits, hasDocument: c.documentCount > 0, documentType: c.documentType }
-        : null,
+      id: c._id,
+      name: c.name,
+      phone: c.phone,
+      address: c.address ?? null,
+      gstin: c.gstin ?? null,
+      lastVehicle: vehicles.get(String(c._id)) ?? null,
+      visits: c.visits,
+      hasDocument: c.documentCount > 0,
+      documentType: c.documentType,
     };
+  }
+
+  /** The vehicle of each customer's most recent stay as main guest (null if that stay had none). */
+  private async lastVehicles(ids: Types.ObjectId[]) {
+    if (!ids.length) return new Map<string, string | null>();
+    const rows = await this.stays.aggregate<{ _id: Types.ObjectId; vehicle: string | null }>([
+      { $match: { customerId: { $in: ids } } },
+      { $sort: { checkIn: -1, createdAt: -1, _id: -1 } },
+      { $group: { _id: '$customerId', vehicle: { $first: '$vehicle' } } },
+    ]);
+    return new Map(rows.map((r) => [String(r._id), r.vehicle || null]));
   }
 
   async list(q: CustomerListQueryDto) {
     const limit = q.limit ?? 50;
-    // Customers who only signed in to the guest app (no stay yet) are left out,
-    // unless the list is of customers who owe money.
+    const search = (q.q ?? q.search)?.trim();
+    // Customers who only signed in to the guest app (no stay yet) are left out of
+    // the plain list, unless it is of customers who owe money. A search covers everyone.
     const owing = q.hasCredit === 'true' || q.hasDue === 'true';
     const byDue = q.sort === 'due_desc';
-    const filter: Record<string, unknown> = owing ? { creditBalance: { $gt: Types.Decimal128.fromString('0') } } : { lastVisitAt: { $ne: null } };
+    const filter: Record<string, unknown> = owing
+      ? { creditBalance: { $gt: Types.Decimal128.fromString('0') } }
+      : search
+        ? {}
+        : { lastVisitAt: { $ne: null } };
     const and: Record<string, unknown>[] = [];
     if (q.filter === 'repeat') filter.visits = { $gt: 1 };
     if (q.filter === 'nodoc') filter.documentCount = 0;
-    const search = q.search?.trim();
     if (search) {
       const digits = search.replace(/\D/g, '');
+      // Phone matches on its digits: 3 or more, or any when the text is only a number.
+      const byPhone = digits.length >= 3 || (digits.length > 0 && /^[\d\s+()-]+$/.test(search));
       and.push({
         $or: [
           { name: { $regex: escapeRegex(search), $options: 'i' } },
-          ...(digits.length >= 3 ? [{ phone: { $regex: escapeRegex(digits) } }] : []),
+          ...(byPhone ? [{ phone: { $regex: escapeRegex(digits) } }] : []),
         ],
       });
     }
@@ -228,6 +268,7 @@ export class CustomersService {
     const sort: Record<string, 1 | -1> = byDue ? { creditBalance: -1, _id: -1 } : { lastVisitAt: -1, _id: -1 };
     const rows = await this.customers.find(filter).sort(sort).limit(limit + 1).lean();
     const page = rows.slice(0, limit);
+    const vehicles = await this.lastVehicles(page.map((c) => c._id));
     const last = page[page.length - 1];
     const nextCursor =
       rows.length > limit && last
@@ -237,17 +278,12 @@ export class CustomersService {
         : null;
     return new Paged(
       page.map((c) => ({
-        id: c._id,
-        name: c.name,
-        phone: c.phone,
+        ...this.card(c, vehicles),
         email: c.email,
-        visits: c.visits,
         totalSpent: c.totalSpent,
         creditBalance: c.creditBalance ?? Types.Decimal128.fromString('0'),
         dueAmount: dueOf(c.creditBalance),
         lastVisitAt: c.lastVisitAt,
-        hasDocument: c.documentCount > 0,
-        documentType: c.documentType,
       })),
       { limit, nextCursor },
     );
@@ -266,7 +302,7 @@ export class CustomersService {
     const stayIds = stays.map((s) => s._id);
 
     const settlements = await this.settlementModel.find({ stayId: { $in: stayIds } }).lean();
-    const [rooms, money, payments, documents, creditEntries] = await Promise.all([
+    const [rooms, money, payments, documents, creditEntries, vehicles] = await Promise.all([
       this.rooms.find({ _id: { $in: stays.map((s) => s.roomId) } }).select('number roomTypeId').setOptions({ withDeleted: true }).lean(),
       this.folio.aggregate<{ _id: { stayId: Types.ObjectId; paid: boolean }; total: Types.Decimal128 }>([
         { $match: { stayId: { $in: stayIds }, deletedAt: null } },
@@ -275,6 +311,7 @@ export class CustomersService {
       this.entries.find({ stayId: { $in: stayIds }, settlementId: null }).sort({ businessDate: -1, time: -1 }).lean(),
       this.docs.list(id, user),
       this.credit.listFor(id),
+      this.lastVehicles([id]),
     ]);
     const types = await this.roomTypes.find({ _id: { $in: rooms.map((r) => r.roomTypeId) } }).select('name').lean();
     const roomOf = new Map(rooms.map((r) => [String(r._id), r]));
@@ -283,18 +320,13 @@ export class CustomersService {
       dec(money.find((m) => String(m._id.stayId) === String(stayId) && m._id.paid === paid)?.total);
 
     return {
-      id: c._id,
-      name: c.name,
-      phone: c.phone,
+      ...this.card(c, vehicles),
       email: c.email,
       notes: c.notes,
-      visits: c.visits,
       totalSpent: c.totalSpent,
       firstVisitAt: c.firstVisitAt,
       lastVisitAt: c.lastVisitAt,
       createdAt: (c as any).createdAt,
-      hasDocument: c.documentCount > 0,
-      documentType: c.documentType,
       creditBalance: c.creditBalance ?? Types.Decimal128.fromString('0'),
       dueAmount: dueOf(c.creditBalance),
       creditEntries: creditEntries.map((e) => ({
@@ -357,7 +389,7 @@ export class CustomersService {
       return await this.tx.run(async ({ session }) => {
         const c = await this.customers.findById(id).session(session);
         if (!c) throw notFound('Customer');
-        const before = { name: c.name, phone: c.phone, email: c.email };
+        const before = { name: c.name, phone: c.phone, email: c.email, address: c.address ?? null, gstin: c.gstin ?? null };
         if (dto.phone !== undefined) {
           const phone = dto.phone === null || dto.phone === '' ? null : customerPhone(dto.phone);
           if (dto.phone && !phone) throw badRequest('INVALID_PHONE', 'Enter a 10-digit phone number');
@@ -370,8 +402,17 @@ export class CustomersService {
         if (dto.name !== undefined) c.name = dto.name.trim();
         if (dto.email !== undefined) c.email = dto.email || null;
         if (dto.notes !== undefined) c.notes = dto.notes;
+        // The profile edit is the one place a blank clears the address or GSTIN.
+        if (dto.address !== undefined) c.address = dto.address ?? null;
+        if (dto.gstin !== undefined) c.gstin = dto.gstin ?? null;
         await c.save({ session });
-        await this.audit.record(AuditAction.CUSTOMER_UPDATE, null, userObjectId(user), { customerId: id, before, after: { name: c.name, phone: c.phone, email: c.email } }, session);
+        await this.audit.record(
+          AuditAction.CUSTOMER_UPDATE,
+          null,
+          userObjectId(user),
+          { customerId: id, before, after: { name: c.name, phone: c.phone, email: c.email, address: c.address ?? null, gstin: c.gstin ?? null } },
+          session,
+        );
         return c;
       });
     } catch (err: any) {
@@ -392,6 +433,8 @@ export class CustomersService {
         this.customers.findById(intoId).session(session),
       ]);
       if (!from || !into) throw notFound('Customer');
+      // Labels are unique per customer: a moving document whose label `into` already uses gets a number.
+      await this.docs.relabelForMerge(from._id, into._id, session);
       await Promise.all([
         this.stays.updateMany({ customerId: from._id }, { $set: { customerId: into._id } }, { session }),
         this.stayGuests.updateMany({ customerId: from._id }, { $set: { customerId: into._id } }, { session }),
@@ -407,6 +450,8 @@ export class CustomersService {
         name: into.name || from.name,
         phone: into.phone ?? from.phone,
         email: into.email ?? from.email,
+        address: into.address ?? from.address ?? null,
+        gstin: into.gstin ?? from.gstin ?? null,
         notes: [into.notes, from.notes].filter(Boolean).join('\n'),
         visits: into.visits + from.visits,
         totalSpent: toD128(dec(into.totalSpent).plus(dec(from.totalSpent))),

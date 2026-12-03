@@ -1,7 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsEnum, IsIn, IsDefined, IsInt, IsMongoId, IsNotEmpty, IsNumber, IsOptional, IsString, Max, MaxLength, Min, ValidateNested } from 'class-validator';
-import { IsBusinessDate, IsCalendarDate, IsClockTime, IsDecimal } from '../../common/dto/common.dto';
+import { IsAddress, IsBusinessDate, IsCalendarDate, IsClockTime, IsDecimal, IsGstin } from '../../common/dto/common.dto';
 import { PaymentMode } from '../../common/enums';
 import { MAX_GUESTS, MIN_GUESTS } from '../../config/pricing';
 
@@ -98,6 +98,16 @@ export class CheckInDto {
   @ApiPropertyOptional({ type: String, nullable: true })
   @IsOptional() @IsString() @MaxLength(30)
   vehicle?: string | null;
+
+  /** Stored on the stay; a non-empty value is also saved to the customer's profile. */
+  @ApiPropertyOptional({ type: String, nullable: true, maxLength: 500 })
+  @IsAddress()
+  guestAddress?: string | null;
+
+  /** Uppercased. Stored on the stay; a non-empty value is also saved to the customer's profile. */
+  @ApiPropertyOptional({ type: String, nullable: true, example: '27ABCDE1234F1Z5' })
+  @IsGstin()
+  guestGstin?: string | null;
 
   /** Defaults to the current date in the hotel's timezone. */
   @ApiPropertyOptional({ type: String })
@@ -336,6 +346,11 @@ export class AddGuestDto {
   @ApiPropertyOptional({ type: String })
   @IsOptional() @IsString() @MaxLength(20)
   phone?: string;
+
+  /** An existing customer picked from search; no new customer is created. */
+  @ApiPropertyOptional({ type: String })
+  @IsOptional() @IsMongoId()
+  customerId?: string;
 
   /** The new total number of guests (2–4). */
   @ApiProperty({ type: Number })

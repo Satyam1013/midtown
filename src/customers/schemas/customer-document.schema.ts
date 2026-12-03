@@ -1,6 +1,6 @@
 import { Prop, Schema } from '@nestjs/mongoose';
 import { HydratedDocument, Types } from 'mongoose';
-import { buildSchema, ref } from '../../database/build-schema';
+import { buildSchema, LIVE, ref } from '../../database/build-schema';
 
 export enum DocumentType {
   AADHAAR = 'AADHAAR',
@@ -22,6 +22,14 @@ export class CustomerDocument {
 
   @Prop({ type: String, enum: Object.values(DocumentType), required: true })
   type: DocumentType;
+
+  /** "Aadhaar front", "PAN card"…, shown to staff. Several documents may share a type, never a label. */
+  @Prop({ type: String, trim: true, default: null })
+  label: string | null;
+
+  /** The label lowercased with spaces collapsed: what "the same label" means. */
+  @Prop({ type: String, default: null })
+  labelKey: string | null;
 
   @Prop({ type: String, default: null })
   number: string | null;
@@ -45,3 +53,8 @@ export class CustomerDocument {
 export type CustomerDocumentDocument = HydratedDocument<CustomerDocument>;
 export const CustomerDocumentSchema = buildSchema(CustomerDocument);
 CustomerDocumentSchema.index({ customerId: 1, createdAt: -1 });
+// One live document per label per customer. Rows not yet given a label (before the migration) are left out.
+CustomerDocumentSchema.index(
+  { customerId: 1, labelKey: 1 },
+  { unique: true, name: 'one_document_per_label', partialFilterExpression: { ...LIVE, labelKey: { $type: 'string' } } },
+);

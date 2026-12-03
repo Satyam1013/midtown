@@ -28,6 +28,11 @@ afterAll(async () => {
 
 const staff = () => bearer(ctx.token.STAFF);
 const mgr = () => bearer(ctx.token.MANAGER);
+const plusDays = (n: number) => {
+  const d = new Date(`${ctx.today}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+};
 const roomRow = async (n: string) => (await ctx.api().get(`${V1}/rooms`).set(staff())).body.data.find((r: any) => r.number === n);
 const checkIn = async (room: string, phone: string, guests = 1, nights = 2) =>
   (await ctx.api().post(`${V1}/stays`).set(staff()).send({ roomId: rooms[room], guestName: `Guest ${room}`, phone, guests, nights }).expect(201)).body.data.stay;
@@ -39,9 +44,9 @@ describe('Maintenance', () => {
     const deluxe = async () => (await ctx.api().get(`${V1}/public/room-types`)).body.data.find((t: any) => t.name === 'AC Deluxe');
     const before = await deluxe();
     const set = await ctx.api().patch(`${V1}/rooms/${rooms['601']}/status`).set(staff())
-      .send({ status: 'MAINTENANCE', reason: 'AC leaking', expectedBackDate: '2026-12-01' }).expect(200);
-    expect(set.body.data).toMatchObject({ status: 'MAINTENANCE', maintenanceReason: 'AC leaking', maintenanceUntil: '2026-12-01' });
-    expect(await roomRow('601')).toMatchObject({ status: 'MAINTENANCE', maintenanceReason: 'AC leaking', maintenanceUntil: '2026-12-01', features: ['AC', 'TV', 'Wi-Fi'], description: 'Corner room' });
+      .send({ status: 'MAINTENANCE', reason: 'AC leaking', expectedBackDate: plusDays(1) }).expect(200);
+    expect(set.body.data).toMatchObject({ status: 'MAINTENANCE', maintenanceReason: 'AC leaking', maintenanceUntil: plusDays(1) });
+    expect(await roomRow('601')).toMatchObject({ status: 'MAINTENANCE', maintenanceReason: 'AC leaking', maintenanceUntil: plusDays(1), features: ['AC', 'TV', 'Wi-Fi'], description: 'Corner room' });
     const after = await deluxe();
     expect([after.totalRooms, after.availableRooms]).toEqual([before.totalRooms - 1, before.availableRooms - 1]);
 
@@ -51,7 +56,7 @@ describe('Maintenance', () => {
     expect((await ctx.api().post(`${V1}/stays/${stay.id}/shift`).set(staff()).send({ toRoomId: rooms['601'], guests: 1, businessDate: ctx.today, time: '10:00' }).expect(409)).body.code).toBe('ROOM_NOT_VACANT');
     // It can't be booked while under repair (until the expected back date).
     const booking = await ctx.api().post(`${V1}/bookings`).set(staff())
-      .send({ source: 'Walk-in', guestName: 'Group', phone: '9700060009', roomId: rooms['601'], pax: 1, arrivalDate: ctx.today, departureDate: '2026-12-02', amount: '1000' });
+      .send({ source: 'Walk-in', guestName: 'Group', phone: '9700060009', roomId: rooms['601'], pax: 1, arrivalDate: ctx.today, departureDate: plusDays(2), amount: '1000' });
     expect([booking.status, booking.body.code]).toEqual([409, 'ROOM_NOT_AVAILABLE']);
 
     // A room with a guest can't go to maintenance.

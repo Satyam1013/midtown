@@ -24,8 +24,8 @@ export class CustomersController {
 
   /** 200 with `{ customer: null }` for a phone not seen before. */
   @Get('lookup')
-  lookup(@Query() q: LookupQueryDto) {
-    return this.customers.lookup(q.phone);
+  lookup(@Query() q: LookupQueryDto, @CurrentUser() user: Principal) {
+    return this.customers.lookup(q.phone, user);
   }
 
   @Get()
@@ -70,7 +70,7 @@ export class CustomersController {
     @UploadedFile() file: UploadedFileLike | undefined,
     @CurrentUser() user: Principal,
   ) {
-    return this.documents.upload(id, dto.type, dto.number, file, user);
+    return this.documents.upload(id, dto, file, user);
   }
 
   @Roles(...MANAGEMENT)

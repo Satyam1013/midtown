@@ -146,7 +146,9 @@ describe('Add guest to a stay', () => {
     expect(one.stay.roomCharges.map((c: any) => [c.guests, c.rate, c.nights])).toEqual([[1, 1000, 1], [2, 1500, 2]]);
 
     const two = (await add({ name: 'Kid', guests: 3 }).expect(201)).body.data;
-    expect(two).toMatchObject({ adjustment: 600, guest: { customerId: null } }); // 300 × 2
+    expect(two.adjustment).toBe(600); // 300 × 2
+    // A guest with only a name still gets a customer, so their ID documents can be attached.
+    expect(two.guest.customerId).toEqual(expect.any(String));
     expect(two.stay.roomCharges.map((c: any) => [c.guests, c.rate, c.nights])).toEqual([[1, 1000, 1], [3, 1800, 2]]);
 
     await add({ guests: 3 }).expect(400);

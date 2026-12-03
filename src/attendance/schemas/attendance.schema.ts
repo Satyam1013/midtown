@@ -6,7 +6,12 @@ export enum AttendanceMark {
   P = 'P',
   A = 'A',
   L = 'L',
+  /** Half day: 0.5 of a present day, paid half a day. Not leave or absent. */
+  H = 'H',
 }
+
+/** Present days each mark counts as. */
+export const PRESENT_DAYS: Record<AttendanceMark, number> = { P: 1, H: 0.5, A: 0, L: 0 };
 
 @Schema({ collection: 'attendance', timestamps: true })
 export class Attendance {

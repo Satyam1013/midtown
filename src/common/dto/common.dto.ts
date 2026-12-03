@@ -25,6 +25,45 @@ export function IsCalendarDate(validation?: ValidationOptions) {
     });
 }
 
+/** Indian GSTIN: 2-digit state code, PAN, entity number, 'Z', check character. */
+export const GSTIN_RE = /^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+
+/** Trims; '' and null become null, so "no value" never reaches the database as ''. */
+export const TrimToNull = (upper = false) =>
+  Transform(({ value }) => {
+    if (typeof value !== 'string') return value;
+    const v = upper ? value.trim().toUpperCase() : value.trim();
+    return v === '' ? null : v;
+  });
+
+/** Optional GSTIN: blank means none; anything else must be a valid GSTIN (case is ignored). */
+export function IsGstin(validation?: ValidationOptions) {
+  return (target: object, propertyName: string) => {
+    TrimToNull(true)(target, propertyName);
+    registerDecorator({
+      name: 'isGstin',
+      target: target.constructor,
+      propertyName,
+      options: { message: 'Enter a valid 15-character GSTIN, for example 27ABCDE1234F1Z5', ...validation },
+      validator: { validate: (v: unknown) => v === null || v === undefined || (typeof v === 'string' && GSTIN_RE.test(v)) },
+    });
+  };
+}
+
+/** Optional free-text address: trimmed, blank means none, at most 500 characters. */
+export function IsAddress(validation?: ValidationOptions) {
+  return (target: object, propertyName: string) => {
+    TrimToNull()(target, propertyName);
+    registerDecorator({
+      name: 'isAddress',
+      target: target.constructor,
+      propertyName,
+      options: { message: 'The address must be text of at most 500 characters', ...validation },
+      validator: { validate: (v: unknown) => v === null || v === undefined || (typeof v === 'string' && v.length <= 500) },
+    });
+  };
+}
+
 /** Decimal string or number; turned into a string so it never lives on as a float. */
 export function IsDecimal(opts: { min?: string; positive?: boolean } = {}, validation?: ValidationOptions) {
   return (target: object, propertyName: string) => {

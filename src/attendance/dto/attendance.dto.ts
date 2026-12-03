@@ -1,11 +1,18 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Transform, Type } from 'class-transformer';
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsEnum, IsMongoId, IsOptional, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsEnum, IsMongoId, IsOptional, Matches, ValidateNested } from 'class-validator';
 import { IsBusinessDate } from '../../common/dto/common.dto';
 import { AttendanceMark } from '../schemas/attendance.schema';
 
-const LONG: Record<string, AttendanceMark> = { PRESENT: AttendanceMark.P, ABSENT: AttendanceMark.A, LEAVE: AttendanceMark.L };
-/** P / A / L, or PRESENT / ABSENT / LEAVE (any case); stored and returned as P / A / L. */
+const LONG: Record<string, AttendanceMark> = {
+  PRESENT: AttendanceMark.P,
+  ABSENT: AttendanceMark.A,
+  LEAVE: AttendanceMark.L,
+  HALF_DAY: AttendanceMark.H,
+  HALFDAY: AttendanceMark.H,
+  'HALF DAY': AttendanceMark.H,
+};
+/** P / A / L / H, or PRESENT / ABSENT / LEAVE / HALF_DAY (any case); stored and returned as P / A / L / H. */
 const MarkValue = () => Transform(({ value }) => (typeof value === 'string' ? (LONG[value.trim().toUpperCase()] ?? value.trim().toUpperCase()) : value));
 
 export class MarkAttendanceDto {
@@ -17,8 +24,8 @@ export class MarkAttendanceDto {
   @ApiProperty({ type: String })
   businessDate: string;
 
-  @MarkValue() @IsEnum(AttendanceMark)
-  @ApiProperty({ enum: ['P', 'A', 'L', 'PRESENT', 'ABSENT', 'LEAVE'] })
+  @MarkValue() @IsEnum(AttendanceMark, { message: 'mark must be P (present), A (absent), L (leave) or H (half day)' })
+  @ApiProperty({ enum: ['P', 'A', 'L', 'H', 'PRESENT', 'ABSENT', 'LEAVE', 'HALF_DAY'] })
   mark: AttendanceMark;
 }
 
@@ -27,8 +34,8 @@ export class BulkMarkLineDto {
   @ApiProperty({ type: String })
   staffId: string;
 
-  @MarkValue() @IsEnum(AttendanceMark)
-  @ApiProperty({ enum: ['P', 'A', 'L', 'PRESENT', 'ABSENT', 'LEAVE'] })
+  @MarkValue() @IsEnum(AttendanceMark, { message: 'mark must be P (present), A (absent), L (leave) or H (half day)' })
+  @ApiProperty({ enum: ['P', 'A', 'L', 'H', 'PRESENT', 'ABSENT', 'LEAVE', 'HALF_DAY'] })
   mark: AttendanceMark;
 }
 
@@ -55,6 +62,16 @@ export class AttendanceQueryDto {
   @IsOptional() @IsBusinessDate()
   @ApiPropertyOptional({ type: String })
   to?: string;
+
+  @IsOptional() @IsMongoId()
+  @ApiPropertyOptional({ type: String })
+  staffId?: string;
+}
+
+export class AttendanceSummaryQueryDto {
+  @Matches(/^\d{4}-(0[1-9]|1[0-2])$/, { message: 'month must be YYYY-MM' })
+  @ApiProperty({ type: String, example: '2026-12' })
+  month: string;
 
   @IsOptional() @IsMongoId()
   @ApiPropertyOptional({ type: String })

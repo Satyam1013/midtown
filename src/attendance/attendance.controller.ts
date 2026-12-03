@@ -13,8 +13,8 @@ import { BusinessDateService } from '../common/services/business-date.service';
 import { TransactionService } from '../database/transaction.service';
 import { DaybookService } from '../daybook/daybook.service';
 import { Staff } from '../staff/schemas/staff.schema';
-import { AttendanceQueryDto, BulkAttendanceDto, MarkAttendanceDto } from './dto/attendance.dto';
-import { Attendance, AttendanceMark } from './schemas/attendance.schema';
+import { AttendanceQueryDto, AttendanceSummaryQueryDto, BulkAttendanceDto, MarkAttendanceDto } from './dto/attendance.dto';
+import { Attendance, AttendanceMark, PRESENT_DAYS } from './schemas/attendance.schema';
 
 const MAX_RANGE_DAYS = 366;
 
@@ -49,6 +49,34 @@ export class AttendanceController {
       .find({ businessDate: from === to ? from : { $gte: from, $lte: to }, ...(q.staffId ? { staffId: oid(q.staffId) } : {}) })
       .sort({ businessDate: 1, staffId: 1 })
       .lean();
+  }
+
+  /**
+   * `?month=YYYY-MM`, optionally `&staffId=`: per staff member, the count of each mark
+   * and `presentDays`, where a half day (H) counts 0.5 and leave and absent count 0.
+   */
+  @Get('summary')
+  async summary(@Query() q: AttendanceSummaryQueryDto) {
+    const from = `${q.month}-01`;
+    const to = `${q.month}-31`;
+    const rows = await this.attendance.find({ businessDate: { $gte: from, $lte: to }, ...(q.staffId ? { staffId: oid(q.staffId) } : {}) }).lean();
+    const byStaff = new Map<string, { staffId: unknown; P: number; H: number; A: number; L: number; presentDays: number }>();
+    for (const r of rows) {
+      const key = String(r.staffId);
+      const s = byStaff.get(key) ?? { staffId: r.staffId, P: 0, H: 0, A: 0, L: 0, presentDays: 0 };
+      s[r.mark] += 1;
+      s.presentDays += PRESENT_DAYS[r.mark] ?? 0;
+      byStaff.set(key, s);
+    }
+    return [...byStaff.values()].map((s) => ({
+      staffId: s.staffId,
+      month: q.month,
+      present: s.P,
+      halfDays: s.H,
+      absent: s.A,
+      leave: s.L,
+      presentDays: s.presentDays,
+    }));
   }
 
   /** One mark per person per date; marking again replaces it. */

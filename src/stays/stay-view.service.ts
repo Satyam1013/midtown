@@ -81,6 +81,8 @@ export class StayViewService {
       return {
         ...stay,
         billTax: billTaxView(stay.billTax),
+        guestAddress: stay.guestAddress ?? null,
+        guestGstin: stay.guestGstin ?? null,
         ...stayStamps(stay, (d) => this.dates.nowTime(d)),
         guests: stay.guests ?? 1,
         roomCharges: segments.map((seg: any) => ({

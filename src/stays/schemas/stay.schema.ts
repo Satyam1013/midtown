@@ -60,6 +60,14 @@ export class Stay {
   @Prop({ type: String, trim: true, default: null })
   vehicle: string | null;
 
+  /** As given at check-in: a snapshot, so later profile edits don't change old stays or bills. */
+  @Prop({ type: String, trim: true, default: null })
+  guestAddress: string | null;
+
+  /** As given at check-in, uppercase. Informational: it changes no tax amount. */
+  @Prop({ type: String, trim: true, default: null })
+  guestGstin: string | null;
+
   // 'YYYY-MM-DD'. The front-ends slice these to 10 characters; a UTC timestamp
   // would show the previous day for anything before 05:30 IST.
   @Prop(businessDate())
