@@ -1,3 +1,4 @@
+import { FolioService } from '../folio/folio.service';
 import { Injectable } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service';
 import { AuditAction } from '../audit/schemas/audit-log.schema';
@@ -59,6 +60,7 @@ export class KotsService {
     private readonly dates: BusinessDateService,
     private readonly events: EventsService,
     private readonly gst: GstService,
+    private readonly folioService: FolioService,
     private readonly audit: AuditService,
     @InjectModel(Staff.name) private readonly staffModel: Model<Staff>,
   ) {}
@@ -164,6 +166,7 @@ export class KotsService {
           ],
           { session },
         );
+        await this.folioService.syncGst(input.stayId!, session);
       }
 
       afterCommit(() => {
@@ -208,6 +211,7 @@ export class KotsService {
           }
           const line = await this.folio.findOneAndUpdate({ kotId: k._id }, { $set: { deletedAt: new Date() } }, { session });
           folioRemoved = line?.amount ?? null;
+          await this.folioService.syncGst(k.stayId, session);
         }
       }
       k.status = status;

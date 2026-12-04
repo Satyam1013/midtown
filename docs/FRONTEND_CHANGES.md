@@ -951,3 +951,25 @@ Two payments at once can't overpay.
   - `number` is masked, `XXXX` + the last 4 characters. The full number is never returned.
   - `fileUrl` is a 5-minute signed link.
 - **`fileUrl` in the request is not accepted.** ID documents are private, so the file itself must be uploaded. A JSON body with only `fileUrl` returns `400 FILE_REQUIRED`.
+
+## GST only as entered by staff (phase 3)
+
+The server no longer adds GST by itself. There is no default rate and no slab by room price.
+
+- **Listed prices are before GST.** Room tariff, extra nights, extra guest, room shift, food, guest requests and laundry are all charged at their listed price.
+- **GST is added only at the saved rates.**
+  - `PUT /stays/:id/bill-tax` `{ "rates": { "stay", "food", "other" } }` saves them. 0 is valid.
+  - GST is added on top per section: tax = section charges × rate / 100, rounded to 2 decimals, then split into CGST and SGST.
+  - The balance changes at once.
+  - `DELETE /stays/:id/bill-tax` clears the rates (`billTax: null`, no GST).
+- **`currentStay.billTax`** in `GET /rooms` is `{ stay, food, other, updatedBy, updatedAt }`, or `null` if never saved.
+- **Balance.** `currentStay.balance` = charges + GST at the saved rates + adjustments − payments + refunds. Show it as sent.
+  - Example: stay 1075 + food 145 at 5% → 1281. At 0% or with no rate → 1220.
+  - Checkout uses the same figure. Paying it exactly leaves no due and no customer credit.
+- **Bill (`GET /stays/:id/bill`).**
+  - Each section's `taxable` is its listed charges.
+  - `cgst` and `sgst` come from the saved rate, and `gstRate` is the saved rate (0 if none).
+  - Line items carry the section rate.
+- **Checkout `bill` breakdown** has a new `gst` field.
+- **Adjustments** (discount, half day, complimentary) are taken as entered. No GST is added to or taken out of them.
+- **Paid now.** Laundry and guest requests paid on the spot are charged their price, with no GST.

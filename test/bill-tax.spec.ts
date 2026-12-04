@@ -83,38 +83,37 @@ describe('PUT /stays/:id/bill-tax', () => {
   });
 });
 
-describe('The bill uses the fixed rates', () => {
-  it('only the tax breakup changes: totals, balance, folio and day book stay the same; prints record the rates', async () => {
+describe('GST is added on top at the saved rates only', () => {
+  it('saving rates adds GST to the bill and the balance; the folio charges and the day book are unchanged; prints record the rates', async () => {
     const stay = await checkIn('104', '9877000004');
     const daybook = async () => (await ctx.api().get(`${V1}/daybook`).query({ date: ctx.today }).set(admin()).expect(200)).body.data;
-    const folio = async () => JSON.stringify(await ctx.model('FolioLine').find({ stayId: stay.id }).sort({ _id: 1 }).lean());
-    const before = { bill: await bill(stay.id), daybook: await daybook(), folio: await folio() };
+    const charges = async () => JSON.stringify(await ctx.model('FolioLine').find({ stayId: stay.id, source: { $ne: 'GST' } }).sort({ _id: 1 }).lean());
+    const before = { bill: await bill(stay.id), daybook: await daybook(), charges: await charges() };
     expect(before.bill.billTax).toBeNull();
+    const stayBefore = before.bill.sections.find((x: any) => x.key === 'STAY');
+    expect(stayBefore).toMatchObject({ gstRate: 0, cgst: '0.00', sgst: '0.00' });
+    expect(stayBefore.total).toBe(stayBefore.taxable);
 
     await put(stay.id, { rates: { stay: 18, food: 5, other: 18 } }).expect(200);
     const after = await bill(stay.id);
-    const stayBefore = before.bill.sections.find((x: any) => x.key === 'STAY');
     const stayAfter = after.sections.find((x: any) => x.key === 'STAY');
+    const taxable = Number(stayBefore.taxable);
+    const gst = Math.round(taxable * 18) / 100;
 
     expect(after.billTax).toMatchObject({ stay: 18, food: 5, other: 18 });
-    expect([after.total, after.paid, after.balance]).toEqual([before.bill.total, before.bill.paid, before.bill.balance]);
-    expect(stayAfter.total).toBe(stayBefore.total);
-    expect(stayAfter.gstRate).toBe(18);
-    // The same total split again at 18%: taxable = total / 1.18, CGST = SGST.
-    const total = Number(stayAfter.total);
-    expect(Number(stayAfter.taxable)).toBeCloseTo(total / 1.18, 1);
-    expect(stayAfter.cgst).toBe(stayAfter.sgst);
-    expect((Number(stayAfter.taxable) + Number(stayAfter.cgst) + Number(stayAfter.sgst)).toFixed(2)).toBe(stayAfter.total);
-    // Items add up to the new taxable value, at the fixed rate.
-    expect(stayAfter.lines.reduce((t: number, l: any) => t + Number(l.amount), 0).toFixed(2)).toBe(stayAfter.taxable);
+    expect(stayAfter).toMatchObject({ gstRate: 18, taxable: stayBefore.taxable });
+    expect((Number(stayAfter.cgst) + Number(stayAfter.sgst)).toFixed(2)).toBe(gst.toFixed(2));
+    expect(Number(stayAfter.total)).toBeCloseTo(taxable + gst, 2);
+    expect(Number(after.balance)).toBeCloseTo(Number(before.bill.balance) + gst, 2);
     expect(stayAfter.lines.every((l: any) => l.gstRate === 18)).toBe(true);
 
-    expect(await folio()).toBe(before.folio);
+    // Charges themselves are untouched; GST is its own line. The day book doesn't move.
+    expect(await charges()).toBe(before.charges);
     expect(await daybook()).toEqual(before.daybook);
 
     const print = (await ctx.api().post(`${V1}/stays/${stay.id}/bill-prints`).set(staff())
       .send({ type: 'GENERATED', which: 'combined', amounts: { stay: stayAfter.total }, actualAmounts: { stay: stayAfter.total } }).expect(201)).body.data;
     expect(print.billTax).toEqual({ stay: 18, food: 5, other: 18 });
-    expect(print.serverAmounts.stay).toBe(stayBefore.total);
+    expect(print.serverAmounts.stay).toBe(stayAfter.total);
   });
 });

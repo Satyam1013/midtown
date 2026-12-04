@@ -25,9 +25,9 @@ const daybook = async () => (await ctx.api().get(`${V1}/daybook`).query({ date: 
 const request = async () => ctx.model('ServiceRequest').create({ stayId: stay.id, key: 'laundry', label: 'Laundry pickup', note: '2 shirts' });
 
 describe('Laundry orders', () => {
-  it('the server prices the order: items, +50% express, then 18% GST; a wrong client amount is 400', async () => {
+  it('the server prices the order: items, +50% express, no GST; a wrong client amount is 400', async () => {
     const o = (await create({ express: true, amount: '180.00' }).expect(201)).body.data;
-    expect(o).toMatchObject({ number: expect.stringMatching(/^LND-\d{4}$/), status: 'REQUESTED', subtotal: 120, expressCharge: 60, amount: 180, gstPct: 18, cgst: 16.2, sgst: 16.2, total: 212.4, roomNumber: '101', guestName: 'Laundry Guest' });
+    expect(o).toMatchObject({ number: expect.stringMatching(/^LND-\d{4}$/), status: 'REQUESTED', subtotal: 120, expressCharge: 60, amount: 180, gstPct: 0, cgst: 0, sgst: 0, total: 180, roomNumber: '101', guestName: 'Laundry Guest' });
     expect(o.items).toEqual([expect.objectContaining({ name: 'Shirt', service: 'WASH_IRON', qty: 2, price: 60 })]);
     expect((await create({ amount: '100.00' }).expect(400)).body.code).toBe('AMOUNT_MISMATCH');
     expect((await create({ items: [] }).expect(400)).body.code).toBe('VALIDATION_ERROR');
@@ -58,7 +58,7 @@ describe('Laundry orders', () => {
     await move(o.id, 'READY').expect(200);
     const delivered = (await move(o.id, 'DELIVERED').expect(200)).body.data;
     expect(delivered.deliveredAt).toBeTruthy();
-    expect(await folio()).toBeCloseTo(before + 141.6); // 120 + 18% GST, once
+    expect(await folio()).toBeCloseTo(before + 120); // the price, once; no GST saved
     expect(await ctx.model('FolioLine').countDocuments({ laundryOrderId: o.id })).toBe(1);
     r = (await ctx.model('ServiceRequest').findById(req._id).lean()) as any;
     expect([r.status, r.remark]).toEqual(['DONE', 'Laundry delivered']);
@@ -72,12 +72,12 @@ describe('Laundry orders', () => {
     const o = (await create({ billTo: 'PAY_NOW' }).expect(201)).body.data;
     expect((await move(o.id, 'DELIVERED').expect(400)).body.code).toBe('MODE_REQUIRED');
     await move(o.id, 'DELIVERED', { mode: 'UPI', time: '18:30' }).expect(200);
-    expect((await daybook()).credits).toBeCloseTo(book.credits + 141.6);
+    expect((await daybook()).credits).toBeCloseTo(book.credits + 120);
     const line = (await ctx.api().get(`${V1}/daybook/register`).query({ date: ctx.today }).set(mgr()).expect(200)).body.data.find((l: any) => l.source === 'LAUNDRY');
-    expect(line).toMatchObject({ type: 'Laundry', mode: 'UPI', dc: 'CREDIT', amount: 141.6, narration: o.number.replace(/^/, 'Laundry ') });
+    expect(line).toMatchObject({ type: 'Laundry', mode: 'UPI', dc: 'CREDIT', amount: 120, narration: o.number.replace(/^/, 'Laundry ') });
     const after = (await ctx.api().get(`${V1}/reports/summary`).set(admin()).expect(200)).body.data;
-    expect(Number(after.totalSales)).toBeCloseTo(Number(sum.totalSales) + 141.6);
-    expect(Number(after.totalLaundry)).toBeCloseTo(Number(sum.totalLaundry) + 141.6);
+    expect(Number(after.totalSales)).toBeCloseTo(Number(sum.totalSales) + 120);
+    expect(Number(after.totalLaundry)).toBeCloseTo(Number(sum.totalLaundry) + 120);
     expect(after.foodSales).toBe(sum.foodSales);
     const rows = (await ctx.api().get(`${V1}/reports/entries`).query({ category: 'LAUNDRY' }).set(admin()).expect(200)).body.data;
     expect(rows.map((x: any) => x.type)).toEqual(['Laundry']);
@@ -103,7 +103,7 @@ describe('Laundry orders', () => {
   it('edits reprice an open order; a manager sees the open day plus older open orders', async () => {
     const o = (await create({}).expect(201)).body.data;
     const res = (await ctx.api().patch(`${V1}/laundry/orders/${o.id}`).set(mgr()).send({ items: [{ name: 'Saree', service: 'DRY_CLEAN', qty: 1, price: '250.00' }], express: true }).expect(200)).body.data;
-    expect(res).toMatchObject({ amount: 375, total: 442.5, express: true, status: 'REQUESTED' });
+    expect(res).toMatchObject({ amount: 375, total: 375, express: true, status: 'REQUESTED' });
     await ctx.model('LaundryOrder').updateOne({ _id: o.id }, { $set: { businessDate: '2026-01-01' } }); // from an earlier day, still open
     const done = (await create({}).expect(201)).body.data;
     await move(done.id, 'CANCELLED').expect(200);

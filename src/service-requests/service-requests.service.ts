@@ -1,3 +1,5 @@
+import { dec } from '../common/utils/money';
+import { FolioService } from '../folio/folio.service';
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
@@ -10,7 +12,6 @@ import { Stay } from '../stays/schemas/stay.schema';
 import { withStayLabels } from '../stays/stay-labels';
 import { DebitCredit } from '../common/enums';
 import { BusinessDateService } from '../common/services/business-date.service';
-import { GstService } from '../common/services/gst.service';
 import { toD128 } from '../common/utils/money';
 import { TransactionService } from '../database/transaction.service';
 import { DaybookService } from '../daybook/daybook.service';
@@ -48,7 +49,7 @@ export class ServiceRequestsService {
     private readonly daybook: DaybookService,
     private readonly ledger: LedgerService,
     private readonly dates: BusinessDateService,
-    private readonly gst: GstService,
+    private readonly folioService: FolioService,
   ) {}
 
   async list(q: RequestQueryDto) {
@@ -121,8 +122,9 @@ export class ServiceRequestsService {
       if (request.chargeAmount) throw conflict('ALREADY_CHARGED', 'This request has already been charged');
       const stay = await this.stays.findById(request.stayId).session(session);
       if (!stay) throw notFound('Stay');
-      // `amount` is the service price; GST is added (or taken out) per settings.
-      const tax = this.gst.other(dto.amount);
+      // `amount` is the service price as entered. No GST is added here: on the room it
+      // comes from the stay's saved rates; paid now, the guest pays the price.
+      const price = dec(dto.amount).toDecimalPlaces(2);
 
       if (dto.billTo === 'ROOM') {
         if (stay.status !== StayStatus.IN_HOUSE) throw conflict('STAY_NOT_IN_HOUSE', 'The guest has checked out; take payment now');
@@ -131,17 +133,18 @@ export class ServiceRequestsService {
             {
               stayId: stay._id,
               head: request.label,
-              amount: toD128(tax.total),
+              amount: toD128(price),
               source: FolioSource.OTHER,
-              gstPct: this.gst.settings.otherPct,
-              taxable: toD128(tax.taxable),
-              cgst: toD128(tax.cgst),
-              sgst: toD128(tax.sgst),
+              gstPct: 0,
+              taxable: toD128(price),
+              cgst: toD128('0'),
+              sgst: toD128('0'),
             },
           ],
           { session },
         );
         request.chargeFolioLineId = line._id;
+        await this.folioService.syncGst(stay._id, session);
         afterCommit(() => this.events.toHotelAndStay('folio.updated', stay._id, { stayId: String(stay._id) }));
       } else {
         const businessDate = await this.daybook.requireOpenDay(session);
@@ -157,8 +160,8 @@ export class ServiceRequestsService {
             type: request.label,
             mode: dto.mode!,
             dc: DebitCredit.CREDIT,
-            amount: tax.total.toFixed(2),
-            narration: dto.narration ?? `${request.label} charge incl. ${this.gst.settings.otherPct}% GST`,
+            amount: price.toFixed(2),
+            narration: dto.narration ?? `${request.label} charge`,
             source: EntrySource.REQUEST,
             createdByUserId: userObjectId(user),
           },
@@ -167,7 +170,7 @@ export class ServiceRequestsService {
         request.chargeEntryId = entry._id;
         afterCommit(() => this.events.toHotel('entry.created', { id: String(entry._id), businessDate }));
       }
-      request.chargeAmount = toD128(tax.total);
+      request.chargeAmount = toD128(price);
       request.chargeBillTo = dto.billTo;
       await request.save({ session });
       afterCommit(() =>

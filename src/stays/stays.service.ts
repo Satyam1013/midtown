@@ -15,7 +15,6 @@ import { Principal, userObjectId } from '../common/interfaces/principal';
 import { oidOrNull } from '../common/pipes/parse-object-id.pipe';
 import { BusinessDateService } from '../common/services/business-date.service';
 import { GstService, StayGstMode } from '../common/services/gst.service';
-import { TaxService } from '../common/services/tax.service';
 import { dec, toD128 } from '../common/utils/money';
 import { normalizePhone } from '../common/utils/phone';
 import { assertFits, nightlyRate, occupancyRate, roomCapacity } from '../config/pricing';
@@ -86,7 +85,6 @@ export class StaysService {
     private readonly view: StayViewService,
     private readonly audit: AuditService,
     private readonly dates: BusinessDateService,
-    private readonly tax: TaxService,
     private readonly events: EventsService,
     @InjectModel(StayGuest.name) private readonly stayGuests: Model<StayGuest>,
     private readonly customers: CustomersService,
@@ -289,6 +287,7 @@ export class StaysService {
         session,
       );
       stay.roomCharges = [segment] as any;
+      await this.folio.syncGst(stay._id, session);
       // Every stay belongs to a booking; a walk-in gets its own one-room booking.
       if (!stay.bookingId) {
         const booking = await this.customers.bookingForStay(stay, room.roomTypeId, session);
@@ -836,6 +835,8 @@ export class StaysService {
 
     // 1. Adjustments change the folio before anything is settled.
     for (const adj of dto.adjustments ?? []) await this.applyAdjustment(stay, adj, businessDate, user, session);
+    // GST at the saved rates, in step with the final charges, before anything is settled.
+    await this.folio.syncGst(stay._id, session, { closing: true });
 
     const [charges] = await this.folioLines.aggregate<{ total: Types.Decimal128 }>([
       { $match: { stayId: stay._id, deletedAt: null, source: { $nin: [FolioSource.PAYMENT, FolioSource.REFUND, FolioSource.CREDIT] } } },
@@ -953,12 +954,13 @@ export class StaysService {
     });
   }
 
-  /** A discount or complimentary item lowers a section; a half day raises the stay. GST follows the section's rate. */
+  /**
+   * A discount or complimentary item lowers a section; a half day raises the stay.
+   * The amount is taken as entered: no GST is added to or taken out of it.
+   */
   private async applyAdjustment(stay: StayDocument, adj: CheckoutAdjustmentDto, businessDate: string, user: Principal, session: ClientSession) {
     const adds = adj.kind === AdjustmentKind.HALF_DAY;
     if (adds && adj.section !== 'STAY') throw badRequest('INVALID_ADJUSTMENT', 'A half day is charged on the stay');
-    const s = this.gst.settings;
-    const pct = adj.section === 'STAY' ? this.gst.roomPct(stay.rate, stay.gst) : adj.section === 'FOOD' ? s.foodPct : s.otherPct;
     if (!adds) {
       const sources = { STAY: FolioSource.TARIFF, FOOD: FolioSource.FOOD, OTHER: FolioSource.OTHER }[adj.section];
       const lines = await this.folioLines.find({ stayId: stay._id, $or: [{ source: sources }, { source: FolioSource.ADJUSTMENT, section: adj.section }] }).session(session).lean();
@@ -967,11 +969,10 @@ export class StaysService {
         throw badRequest('ADJUSTMENT_TOO_HIGH', `The ${adj.section.toLowerCase()} charges are only ${sectionTotal.toFixed(2)}`);
       }
     }
-    const b = this.gst.fromTotal(adj.amount, pct);
-    const sign = (d: Decimal) => toD128(adds ? d : d.negated());
+    const amount = toD128(adds ? dec(adj.amount) : dec(adj.amount).negated());
     const label = { DISCOUNT: 'Discount', HALF_DAY: 'Half day', COMPLIMENTARY: 'Complimentary' }[adj.kind];
     const [line] = await this.folioLines.create(
-      [{ stayId: stay._id, source: FolioSource.ADJUSTMENT, section: adj.section, head: `${label}: ${adj.reason.trim()}`, amount: sign(b.total), gstPct: pct, taxable: sign(b.taxable), cgst: sign(b.cgst), sgst: sign(b.sgst) }],
+      [{ stayId: stay._id, source: FolioSource.ADJUSTMENT, section: adj.section, head: `${label}: ${adj.reason.trim()}`, amount, gstPct: 0, taxable: amount, cgst: toD128('0'), sgst: toD128('0') }],
       { session },
     );
     await this.audit.record(AuditAction.STAY_ADJUSTMENT, stay._id, userObjectId(user), { folioLineId: line._id, ...adj, balanceEffect: line.amount }, session, businessDate);
@@ -1053,8 +1054,13 @@ export class StaysService {
     );
   }
 
-  /** Everything charged on the stay (room, food, services, adjustments), payments left out. */
+  /**
+   * Everything charged on the stay (room, food, services, adjustments, GST at the
+   * saved rates), payments left out. GST is brought in step with the charges first,
+   * so every flow that measures its balance effect also keeps the GST right.
+   */
   private async chargesTotal(stayId: Types.ObjectId, session: ClientSession) {
+    await this.folio.syncGst(stayId, session);
     const [row] = await this.folioLines
       .aggregate<{ total: Types.Decimal128 }>([
         { $match: { stayId, source: { $nin: [FolioSource.PAYMENT, FolioSource.REFUND, FolioSource.CREDIT] } } },
@@ -1121,24 +1127,21 @@ export class StaysService {
   }
 
   /**
-   * Creates or rewrites the segment's TARIFF folio line with its GST breakup.
-   * The stay's own GST mode applies, so settings changed later don't touch it;
-   * older stays (no mode) keep 12% on top.
+   * Creates or rewrites the segment's TARIFF folio line: rate × nights, before GST.
+   * GST is never added here; it comes from the stay's saved rates (FolioService.syncGst).
    */
   private async writeSegmentLine(stay: StayGstRef, seg: Segment, session: ClientSession): Promise<Segment> {
-    const base = dec(seg.rate).times(seg.nights);
-    const pct = this.gst.roomPct(seg.rate, stay.gst);
-    const b = stay.gst ? this.gst.charge(base, pct, stay.gst.inclusive) : this.tax.room(base);
+    const base = toD128(dec(seg.rate).times(seg.nights).toDecimalPlaces(2));
     const nights = `${seg.nights} night${seg.nights === 1 ? '' : 's'}`;
     const line = {
-      head: `${seg.label} (${seg.guests} guest${seg.guests === 1 ? '' : 's'}): ${nights} ${stay.gst?.inclusive ? `incl. ${pct}% GST` : `+ ${pct}% GST`}`,
-      amount: toD128(b.total),
-      gstPct: pct,
-      taxable: toD128(b.taxable),
-      cgst: toD128(b.cgst),
-      sgst: toD128(b.sgst),
+      head: `${seg.label} (${seg.guests} guest${seg.guests === 1 ? '' : 's'}): ${nights}`,
+      amount: base,
+      gstPct: 0,
+      taxable: base,
+      cgst: toD128('0'),
+      sgst: toD128('0'),
     };
-    seg.gstPct = pct;
+    seg.gstPct = 0;
     if (seg.folioLineId) {
       await this.folioLines.updateOne({ _id: seg.folioLineId }, { $set: line }, { session });
       return seg;

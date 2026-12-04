@@ -53,7 +53,7 @@ describe('Customers', () => {
     expect(out.stay.customerId).toBe(customerId);
     const look = (await ctx.api().get(`${V1}/customers/lookup`).query({ phone: '9811122333' }).set(staff()).expect(200)).body.data;
     expect(look.customer).toMatchObject({ id: customerId, name: 'Asha Rao', phone: '9811122333', visits: 1, hasDocument: false });
-    await checkout(out.stay.id, String(1000 * 2 * 1.05));
+    await checkout(out.stay.id, '2000');
     await vacate('501');
   });
 
@@ -75,11 +75,11 @@ describe('Customers', () => {
     const look = (await ctx.api().get(`${V1}/customers/lookup`).query({ phone: '9811122333' }).set(staff())).body.data;
     expect(look.customer).toMatchObject({ visits: 2, hasDocument: true, documentType: 'AADHAAR', name: 'Asha Rao' });
     // Picked from lookup by id: still the same customer.
-    await checkout(out.stay.id, String(1000 * 2 * 1.05));
+    await checkout(out.stay.id, '2000');
     await vacate('502');
     const again = await checkIn('502', { guestName: 'Asha Rao', customerId });
     expect(again.customer.id).toBe(customerId);
-    await checkout(again.stay.id, String(1000 * 2 * 1.05));
+    await checkout(again.stay.id, '2000');
     await vacate('502');
   });
 
@@ -91,9 +91,9 @@ describe('Customers', () => {
     for (const body of [list.text, detail.text, docs.text]) expect(body).not.toMatch(/1234\s?5678\s?9012|567890/);
     const d = detail.body.data;
     expect(d.stays).toHaveLength(3);
-    expect(d.stays[0]).toMatchObject({ roomType: 'AC Standard', nights: 2, total: 2100, paid: 2100, balance: 0, status: 'CHECKED_OUT' });
+    expect(d.stays[0]).toMatchObject({ roomType: 'AC Standard', nights: 2, total: 2000, paid: 2000, balance: 0, status: 'CHECKED_OUT' });
     expect(d.payments.length).toBeGreaterThanOrEqual(3);
-    expect(d.totalSpent).toBe(6300);
+    expect(d.totalSpent).toBe(6000);
 
     const url: string = d.documents[0].fileUrl;
     const file = await ctx.api().get(url).expect(200);
@@ -107,7 +107,7 @@ describe('Customers', () => {
 
   it('nodoc filter, edit, phone clash 409, and merge', async () => {
     const other = await checkIn('503', { guestName: 'Ravi', phone: '9822200000' });
-    await checkout(other.stay.id, '2100');
+    await checkout(other.stay.id, '2000');
     await vacate('503');
     const nodoc = (await ctx.api().get(`${V1}/customers`).query({ filter: 'nodoc' }).set(staff()).expect(200)).body.data;
     expect(nodoc.map((c: any) => c.id)).toContain(other.customer.id);
@@ -160,7 +160,7 @@ describe('Add guest to a stay', () => {
     expect(await ctx.model('AuditLog').countDocuments({ stayId: stay.id, action: 'GUEST_ADDED' })).toBe(3);
     expect(await ctx.model('DayRegisterEntry').countDocuments({ stayId: stay.id })).toBe(0);
 
-    const total = (1000 + 2100 * 2) * 1.05;
+    const total = 1000 + 2100 * 2; // no GST saved
     expect(await tariffTotal(stay.id)).toBeCloseTo(total);
     const out = await checkout(stay.id, '5000.00');
     expect(out.bill).toMatchObject({ roomCharges: total.toFixed(2), payments: '5000.00', total: (total - 5000).toFixed(2) });

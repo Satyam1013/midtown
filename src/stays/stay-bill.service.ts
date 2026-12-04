@@ -12,6 +12,7 @@ import { dec } from '../common/utils/money';
 import { DaybookService } from '../daybook/daybook.service';
 import { TransactionService } from '../database/transaction.service';
 import { DayRegisterEntry } from '../entries/schemas/day-register-entry.schema';
+import { FolioService, SOURCE_SECTION } from '../folio/folio.service';
 import { FolioLine, FolioSource } from '../folio/schemas/folio-line.schema';
 import { Kot } from '../kots/schemas/kot.schema';
 import { Room } from '../rooms/schemas/room.schema';
@@ -20,30 +21,10 @@ import { BillPrint, BillSectionAmounts } from './schemas/bill-print.schema';
 import { Stay, StayStatus } from './schemas/stay.schema';
 import { billTaxView, StayViewService } from './stay-view.service';
 
-const SOURCE_SECTION: Partial<Record<FolioSource, GstSection>> = {
-  [FolioSource.TARIFF]: 'STAY',
-  [FolioSource.FOOD]: 'FOOD',
-  [FolioSource.OTHER]: 'OTHER',
-};
 
 const money = (d: { toFixed(n: number): string }) => d.toFixed(2);
 
 type BillItem = { description: string; qty: number; rate: string; amount: string; gstRate: number | null };
-
-/**
- * With fixed rates the section's taxable value changes, so its items are scaled
- * to add up to it exactly (the last item takes the rounding), at the fixed rate.
- */
-function rescale(items: BillItem[], taxable: ReturnType<typeof dec>, pct: number): BillItem[] {
-  const sum = items.reduce((t, i) => t.plus(dec(i.amount)), dec(0));
-  if (sum.isZero()) return items.map((i) => ({ ...i, gstRate: pct }));
-  let left = taxable;
-  return items.map((i, n) => {
-    const amount = n === items.length - 1 ? left : dec(i.amount).times(taxable).dividedBy(sum).toDecimalPlaces(2);
-    left = left.minus(amount);
-    return { ...i, amount: money(amount), rate: money(i.qty ? amount.dividedBy(i.qty) : amount), gstRate: pct };
-  });
-}
 
 /** The guest bill, built from the folio: sections, CGST/SGST, payments and balance. */
 @Injectable()
@@ -56,6 +37,7 @@ export class StayBillService {
     @InjectModel(Room.name) private readonly rooms: Model<Room>,
     @InjectModel(BillPrint.name) private readonly prints: Model<BillPrint>,
     private readonly view: StayViewService,
+    private readonly folioService: FolioService,
     private readonly gst: GstService,
     private readonly audit: AuditService,
     private readonly daybook: DaybookService,
@@ -77,30 +59,36 @@ export class StayBillService {
     const kotOf = new Map(kots.map((k) => [String(k._id), k]));
     const entryOf = new Map(entries.map((e) => [String(e._id), e]));
     const s = this.gst.settings;
-    const defaultPct: Record<GstSection, number> = { STAY: LEGACY_ROOM_GST_PCT, FOOD: s.foodPct, OTHER: s.otherPct };
-    // Rates the manager fixed for this bill: each line's amount (GST included) is
-    // split again at the section's rate. Totals, payments and balance stay the same.
-    const fixed = stay.billTax ? ({ STAY: stay.billTax.stay, FOOD: stay.billTax.food, OTHER: stay.billTax.other } as Record<GstSection, number>) : null;
+    // Only for lines from before breakups were stored (older checked-out stays).
+    const legacyPct: Record<GstSection, number> = { STAY: LEGACY_ROOM_GST_PCT, FOOD: s.foodPct, OTHER: s.otherPct };
+    // Rates staff saved for this stay: GST at these is added on top of the charges (the GST lines).
+    const saved = stay.billTax ? ({ STAY: stay.billTax.stay, FOOD: stay.billTax.food, OTHER: stay.billTax.other } as Record<GstSection, number>) : null;
 
     const breakupOf = (l: (typeof lines)[number], section: GstSection): TaxBreakup & { pct: number } => {
-      if (fixed) return { pct: fixed[section], ...this.gst.fromTotal(l.amount, fixed[section]) };
-      const pct = l.gstPct ?? defaultPct[section];
-      if (l.taxable && l.cgst && l.sgst) {
-        return { pct, taxable: dec(l.taxable), cgst: dec(l.cgst), sgst: dec(l.sgst), total: dec(l.amount) };
+      if (l.taxable != null && l.cgst != null && l.sgst != null) {
+        return { pct: l.gstPct ?? 0, taxable: dec(l.taxable), cgst: dec(l.cgst), sgst: dec(l.sgst), total: dec(l.amount) };
       }
+      const pct = l.gstPct ?? legacyPct[section];
       return { pct, ...this.gst.fromTotal(l.amount, pct) };
     };
 
     const sections = (['STAY', 'FOOD', 'OTHER'] as GstSection[]).map((key) => {
       const own = lines.filter((l) => SOURCE_SECTION[l.source] === key || (l.source === FolioSource.ADJUSTMENT && (l.section ?? 'STAY') === key));
+      const gstLines = lines.filter((l) => l.source === FolioSource.GST && l.section === key);
       const adjustments = own.filter((l) => l.source === FolioSource.ADJUSTMENT);
       const parts = own.map((l) => breakupOf(l, key));
-      const totals = sumBreakups(parts);
-      const rates = [...new Set(parts.map((p) => p.pct))];
+      // GST at the saved rate is its own line: it adds CGST and SGST, not taxable value.
+      const totals = sumBreakups([
+        ...parts,
+        ...gstLines.map((l) => ({ taxable: dec(0), cgst: dec(l.cgst), sgst: dec(l.sgst), total: dec(l.amount) })),
+      ]);
+      const chargeRates = [...new Set(parts.filter((_, i) => own[i].source !== FolioSource.ADJUSTMENT).map((p) => p.pct))];
+      const rate = saved ? saved[key] : chargeRates.length === 1 ? chargeRates[0] : chargeRates.length ? null : 0;
+      const itemRate = (own: number) => (saved ? saved[key] : own);
       let items: BillItem[];
       const adjustmentItems = adjustments.map((l) => {
         const p = parts[own.indexOf(l)];
-        return { description: l.head, qty: 1, rate: money(p.taxable), amount: money(p.taxable), gstRate: p.pct };
+        return { description: l.head, qty: 1, rate: money(p.taxable), amount: money(p.taxable), gstRate: saved ? 0 : p.pct };
       });
       if (key === 'STAY') {
         items = decorated.roomCharges.map((c: any) => ({
@@ -108,7 +96,7 @@ export class StayBillService {
           qty: c.nights,
           rate: money(dec(c.rate)),
           amount: money(dec(c.rate).times(c.nights)),
-          gstRate: c.gstPct ?? (stay.gst ? null : LEGACY_ROOM_GST_PCT),
+          gstRate: itemRate(c.gstPct ?? (stay.gst ? 0 : LEGACY_ROOM_GST_PCT)),
         }));
         items.push(...adjustmentItems);
       } else {
@@ -121,18 +109,17 @@ export class StayBillService {
               qty: it.qty,
               rate: money(dec(it.price)),
               amount: money(dec(it.price).times(it.qty)),
-              gstRate: parts[i].pct,
+              gstRate: itemRate(parts[i].pct),
             }));
           }
-          return [{ description: l.head, qty: 1, rate: money(parts[i].taxable), amount: money(parts[i].taxable), gstRate: parts[i].pct }];
+          return [{ description: l.head, qty: 1, rate: money(parts[i].taxable), amount: money(parts[i].taxable), gstRate: itemRate(parts[i].pct) }];
         });
         items.push(...adjustmentItems);
       }
-      if (fixed) items = rescale(items, totals.taxable, fixed[key]);
       return {
         key,
         sac: s.sac[key],
-        gstRate: fixed ? fixed[key] : rates.length === 1 ? rates[0] : rates.length ? null : key === 'STAY' ? this.gst.roomPct(stay.rate, stay.gst) : defaultPct[key],
+        gstRate: rate,
         lines: items,
         taxable: money(totals.taxable),
         cgst: money(totals.cgst),
@@ -224,6 +211,8 @@ export class StayBillService {
       // The status check is repeated in the write, so a check-out racing this call wins cleanly.
       const saved = await this.stays.findOneAndUpdate({ _id: stayId, status: StayStatus.IN_HOUSE }, { $set: { billTax } }, { new: true, session }).lean();
       if (!saved) throw conflict('STAY_CLOSED', 'This stay has checked out; its GST rates can no longer be changed');
+      // The GST lines follow the new rates at once, so the balance never counts GST twice.
+      await this.folioService.syncGst(stayId, session);
       const businessDate = (await this.daybook.openDate()) ?? this.dates.today();
       await this.audit.record(
         AuditAction.BILL_TAX_UPDATE,
@@ -234,6 +223,29 @@ export class StayBillService {
         businessDate,
       );
       return { stayId, billTax: rates, updatedBy: billTax.updatedBy, updatedAt: billTax.updatedAt };
+    });
+  }
+
+  /** Removes the saved rates: no GST on the stay from now on. */
+  async clearBillTax(stayId: Types.ObjectId, user: Principal) {
+    return this.tx.run(async ({ session }) => {
+      const stay = await this.stays.findById(stayId).session(session);
+      if (!stay) throw notFound('Stay');
+      const old = billTaxView(stay.billTax);
+      const saved = await this.stays.findOneAndUpdate({ _id: stayId, status: StayStatus.IN_HOUSE }, { $set: { billTax: null } }, { new: true, session }).lean();
+      if (!saved) throw conflict('STAY_CLOSED', 'This stay has checked out; its GST rates can no longer be changed');
+      await this.folioService.syncGst(stayId, session);
+      if (old) {
+        await this.audit.record(
+          AuditAction.BILL_TAX_UPDATE,
+          stayId,
+          userObjectId(user),
+          { old: { stay: old.stay, food: old.food, other: old.other }, new: null },
+          session,
+          (await this.daybook.openDate()) ?? this.dates.today(),
+        );
+      }
+      return { stayId, billTax: null };
     });
   }
 

@@ -100,7 +100,7 @@ describe('Pricing by guest count', () => {
       const stay = await checkIn(room, `95000000${guests}0`, guests, 0, 2, { rate: '1.00' });
       expect(stay).toMatchObject({ guests, rate: expected[guests], nights: 2 });
       expect(stay.roomCharges).toEqual([expect.objectContaining({ roomNumber: room, guests, rate: expected[guests], nights: 2, amount: expected[guests] * 2 })]);
-      expect(await tariffTotal(stay.id)).toBeCloseTo(expected[guests] * 2 * 1.05);
+      expect(await tariffTotal(stay.id)).toBeCloseTo(expected[guests] * 2);
       await ctx.api().post(`${V1}/stays/${stay.id}/checkout`).set(staff()).send({}).expect(200);
       await ctx.api().patch(`${V1}/rooms/${rooms[room]}/status`).set(staff()).send({ status: 'VACANT' }).expect(200);
     }
@@ -112,7 +112,7 @@ describe('Pricing by guest count', () => {
     const res = await ctx.api().patch(`${V1}/stays/${stay.id}`).set(staff()).send({ guests: 3, businessDate: ctx.today }).expect(200);
     expect(res.body.data.stay).toMatchObject({ guests: 3, rate: 1800, nights: 3 });
     expect(res.body.data.stay.roomCharges.map((c: any) => [c.guests, c.rate, c.nights, c.amount])).toEqual([[1, 1000, 1, 1000], [3, 1800, 2, 3600]]);
-    expect(await tariffTotal(stay.id)).toBeCloseTo((1000 + 3600) * 1.05);
+    expect(await tariffTotal(stay.id)).toBeCloseTo(1000 + 3600);
     expect(await ctx.model('AuditLog').countDocuments({ stayId: stay.id, action: 'GUEST_COUNT_CHANGE' })).toBe(1);
 
     // Checkout total after a guest-count change: room charges + food − payments.
@@ -120,8 +120,8 @@ describe('Pricing by guest count', () => {
       .send({ payment: { kind: 'ADVANCE', amount: '1000.00', mode: 'CASH', businessDate: ctx.today, time: '10:00' } })
       .expect(200);
     const out = (await ctx.api().post(`${V1}/stays/${stay.id}/checkout`).set(staff()).send({}).expect(200)).body.data;
-    expect(out.bill).toEqual({ roomCharges: '4830.00', food: '0.00', adjustments: '0.00', otherCharges: '0.00', payments: '1000.00', total: '3830.00' });
-    expect(out.folioBalance).toBe('3830.00');
+    expect(out.bill).toEqual({ roomCharges: '4600.00', food: '0.00', adjustments: '0.00', otherCharges: '0.00', gst: '0.00', payments: '1000.00', total: '3600.00' });
+    expect(out.folioBalance).toBe('3600.00');
   });
 
   it('a room price edit does not touch a stay in progress', async () => {
@@ -132,7 +132,7 @@ describe('Pricing by guest count', () => {
     expect(room).toMatchObject({ singleRate: 750, doubleRate: 950, rate: 750 });
     expect(room.currentStay).toMatchObject({ rate: 900, guests: 2 });
     expect(room.currentStay.roomCharges[0]).toMatchObject({ rate: 900, amount: 1800 });
-    expect(await tariffTotal(stay.id)).toBeCloseTo(1800 * 1.05);
+    expect(await tariffTotal(stay.id)).toBeCloseTo(1800);
     await ctx.api().post(`${V1}/stays/${stay.id}/checkout`).set(staff()).send({}).expect(200);
   });
 });
@@ -199,7 +199,7 @@ describe('Room shift', () => {
     expect(after.shifts).toEqual([expect.objectContaining({
       fromRoomNumber: '401', toRoomNumber: '403', fromRate: 1500, toRate: 2500, kind: 'UPGRADE', date: ctx.today, nightsBefore: 1, adjustment: 2000,
     })]);
-    expect(await tariffTotal(stay.id)).toBeCloseTo((1500 + 5000) * 1.05); // (4500 + 2000) × 1.05
+    expect(await tariffTotal(stay.id)).toBeCloseTo(1500 + 5000); // 4500 + 2000, no GST: none saved
     expect([await roomStatus('401'), await roomStatus('403')]).toEqual(['DIRTY', 'OCCUPIED']);
     const request = (await ctx.model('ServiceRequest').findById(requestId).lean()) as any;
     expect(request).toMatchObject({ status: 'DONE', remark: 'Guest asked for Deluxe' });
@@ -220,7 +220,7 @@ describe('Room shift', () => {
     // Checkout total after a shift: room charges + food − payments, and no cash entry from the shift.
     expect(await ctx.model('DayRegisterEntry').countDocuments({ stayId: stay.id })).toBe(0);
     const out = (await ctx.api().post(`${V1}/stays/${stay.id}/checkout`).set(staff()).send({}).expect(200)).body.data;
-    expect(out.bill).toEqual({ roomCharges: '6825.00', food: '20.00', adjustments: '0.00', otherCharges: '0.00', payments: '0.00', total: '6845.00' });
+    expect(out.bill).toEqual({ roomCharges: '6500.00', food: '20.00', adjustments: '0.00', otherCharges: '0.00', gst: '0.00', payments: '0.00', total: '6520.00' });
     expect(await roomStatus('403')).toBe('DIRTY');
     for (const r of ['401', '403']) await ctx.api().patch(`${V1}/rooms/${rooms[r]}/status`).set(staff()).send({ status: 'VACANT' }).expect(200);
   });
@@ -230,7 +230,7 @@ describe('Room shift', () => {
     const requestId = await shiftRequest('406', '9600000005');
     const after = (await shift(stay.id, { requestId, toRoomId: rooms['404'], guests: 2 }).expect(200)).body.data; // 950 now
     expect(after.shifts[0]).toMatchObject({ kind: 'DOWNGRADE', fromRate: 3600, toRate: 950, nightsBefore: 1, adjustment: -5300 });
-    expect(await tariffTotal(stay.id)).toBeCloseTo((3600 + 1900) * 1.05);
+    expect(await tariffTotal(stay.id)).toBeCloseTo(3600 + 1900);
     await ctx.api().post(`${V1}/stays/${stay.id}/checkout`).set(staff()).send({}).expect(200);
   });
 
@@ -239,7 +239,7 @@ describe('Room shift', () => {
     const requestId = await shiftRequest('407', '9600000006', 'Noisy room');
     const after = (await shift(stay.id, { requestId, toRoomId: rooms['403'], guests: 1 }).expect(200)).body.data;
     expect(after.shifts[0]).toMatchObject({ kind: 'SAME', adjustment: 0 });
-    expect(await tariffTotal(stay.id)).toBeCloseTo(6000 * 1.05);
+    expect(await tariffTotal(stay.id)).toBeCloseTo(6000);
     await ctx.api().post(`${V1}/stays/${stay.id}/checkout`).set(staff()).send({}).expect(200);
   });
 

@@ -9,7 +9,7 @@ import { badRequest, conflict, forbidden, notFound } from '../common/errors';
 import { Paged } from '../common/interceptors/response.interceptor';
 import { Principal, userObjectId } from '../common/interfaces/principal';
 import { BusinessDateService } from '../common/services/business-date.service';
-import { GstService } from '../common/services/gst.service';
+import { FolioService } from '../folio/folio.service';
 import { dec, sum, toD128 } from '../common/utils/money';
 import { normalizePhone } from '../common/utils/phone';
 import { pageOf } from '../common/dto/common.dto';
@@ -67,7 +67,7 @@ export class LaundryService {
     private readonly daybook: DaybookService,
     private readonly ledger: LedgerService,
     private readonly dates: BusinessDateService,
-    private readonly gst: GstService,
+    private readonly folioService: FolioService,
     private readonly audit: AuditService,
     private readonly events: EventsService,
     private readonly config: ConfigService,
@@ -97,7 +97,7 @@ export class LaundryService {
 
   // ── orders ────────────────────────────────────────────────────────────────
 
-  /** Server-side money: items, express surcharge, then GST like any other service. */
+  /** Server-side money: items and express surcharge. No GST is added: on the room it comes from the stay's saved rates. */
   private async price(items: LaundryItemDto[], express: boolean, clientAmount?: string) {
     if (!items.length) throw badRequest('ITEMS_REQUIRED', 'Add at least one item');
     const subtotal = sum(items.map((i) => dec(i.price).times(i.qty))).toDecimalPlaces(2);
@@ -107,16 +107,15 @@ export class LaundryService {
     if (clientAmount !== undefined && !dec(clientAmount).eq(amount)) {
       throw badRequest('AMOUNT_MISMATCH', `The order comes to ${amount.toFixed(2)} (items ${subtotal.toFixed(2)}${express ? ` + ${pct}% express` : ''})`);
     }
-    const tax = this.gst.other(amount);
     return {
       items: items.map((i) => ({ name: i.name.trim(), service: i.service, qty: i.qty, price: toD128(i.price) })),
       subtotal: toD128(subtotal),
       expressCharge: toD128(expressCharge),
       amount: toD128(amount),
-      gstPct: this.gst.settings.otherPct,
-      cgst: toD128(tax.cgst),
-      sgst: toD128(tax.sgst),
-      total: toD128(tax.total),
+      gstPct: 0,
+      cgst: toD128('0'),
+      sgst: toD128('0'),
+      total: toD128(amount),
     };
   }
 
@@ -272,6 +271,8 @@ export class LaundryService {
 
   /** On delivery: the folio (ROOM) or a day-book credit on the open day (PAY_NOW). */
   private async postMoney(o: LaundryOrderDocument, time: string | undefined, user: Principal, session: ClientSession, afterCommit: (fn: () => void) => void) {
+    // Orders priced before GST stopped being added carry 18% in `total`: they are charged their price.
+    if (!dec(o.total).eq(dec(o.amount))) Object.assign(o, { gstPct: 0, cgst: toD128('0'), sgst: toD128('0'), total: o.amount });
     if (o.billTo === 'ROOM') {
       const stay = await this.stays.findById(o.stayId).session(session).lean();
       if (!stay || stay.status !== StayStatus.IN_HOUSE) throw conflict('STAY_CLOSED', 'The guest has checked out; take payment now (billTo PAY_NOW)');
@@ -280,18 +281,19 @@ export class LaundryService {
           {
             stayId: stay._id,
             head: `Laundry ${o.number}`,
-            amount: o.total,
+            amount: o.amount,
             source: FolioSource.OTHER,
             laundryOrderId: o._id,
-            gstPct: o.gstPct,
+            gstPct: 0,
             taxable: o.amount,
-            cgst: o.cgst,
-            sgst: o.sgst,
+            cgst: toD128('0'),
+            sgst: toD128('0'),
           },
         ],
         { session },
       );
       o.folioLineId = line._id;
+      await this.folioService.syncGst(stay._id, session);
       o.deliveredDate = (await this.daybook.openDate()) ?? this.dates.today();
       afterCommit(() => this.events.toHotelAndStay('folio.updated', stay._id, { stayId: String(stay._id) }));
       return;

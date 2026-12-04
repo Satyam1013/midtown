@@ -93,11 +93,13 @@ describe('Room edit', () => {
 
 describe('Split payment and the bill', () => {
   it('three rows (UPI twice, CASH once) post three lines; bill sections, GST and payments add up', async () => {
-    const stay = await checkIn('605', '9700060003', 2, 2); // 3600 × 2 = 7200 + 5% = 7560
+    const stay = await checkIn('605', '9700060003', 2, 2); // 3600 × 2 = 7200; + 5% saved below = 7560
+    // GST only at the rates staff save: stay 5%, food 0%, other 18%.
+    await ctx.api().put(`${V1}/stays/${stay.id}/bill-tax`).set(mgr()).send({ rates: { stay: 5, food: 0, other: 18 } }).expect(200);
     const kot = await ctx.api().post(`${V1}/kots`).set(staff())
       .send({ stayId: stay.id, billTo: 'ROOM', items: [{ menuItemId: await ctx.menuId('Jeera Rice'), qty: 2 }] }).expect(201); // 300, no GST on restaurant food
     const req = await ctx.model('ServiceRequest').create({ stayId: stay.id, key: 'laundry', label: 'Laundry pickup' });
-    await ctx.api().post(`${V1}/service-requests/${req._id}/charge`).set(staff()).send({ amount: '200.00', billTo: 'ROOM' }).expect(200); // + 18% = 236
+    await ctx.api().post(`${V1}/service-requests/${req._id}/charge`).set(staff()).send({ amount: '200.00', billTo: 'ROOM' }).expect(200); // + 18% saved = 236
     expect(kot.body.data.kot).toMatchObject({ taxable: 300, cgst: 0, sgst: 0, total: 300 });
 
     const provisional = (await ctx.api().get(`${V1}/stays/${stay.id}/bill`).set(staff()).expect(200)).body.data;
@@ -160,18 +162,20 @@ describe('Split payment and the bill', () => {
     // Short collection: shortfall on the last row, balance stays on the folio and the customer.
     const out = (await ctx.api().post(`${V1}/stays/${stay.id}/checkout`).set(staff())
       .send({ payments: [{ mode: 'UPI', amount: '1000.00', time: '10:00' }, { mode: 'CASH', amount: '1000.00', time: '10:05' }] }).expect(200)).body.data;
-    expect(out.shortfall).toBe(2200); // 2000 × 2 × 1.05 = 4200 − 2000
-    expect(out.settlement).toMatchObject({ amount: 2000, billTotal: 4200, shortfall: 2200 });
-    expect(out.finalBill).toMatchObject({ balance: '2200.00', paid: '2000.00' });
+    expect(out.shortfall).toBe(2000); // 2000 × 2 = 4000 − 2000, no GST saved
+    expect(out.settlement).toMatchObject({ amount: 2000, billTotal: 4000, shortfall: 2000 });
+    expect(out.finalBill).toMatchObject({ balance: '2000.00', paid: '2000.00' });
     const customer = (await ctx.api().get(`${V1}/customers/${out.stay.customerId}`).set(staff())).body.data;
-    expect(customer.stays[0]).toMatchObject({ balance: 2200 });
+    expect(customer.stays[0]).toMatchObject({ balance: 2000 });
     await vacate('602');
   });
 
-  it('rooms above 7,500 a night take 18%; bill numbers are sequential and unique', async () => {
-    const stay = await checkIn('604', '9700060005', 1, 1); // 8000 + 18% = 9440
-    const out = (await ctx.api().post(`${V1}/stays/${stay.id}/checkout`).set(staff()).send({ payments: [{ mode: 'CARD', amount: '9440.00', time: '12:00' }] }).expect(200)).body.data;
-    expect(out.finalBill.sections.find((s: any) => s.key === 'STAY')).toMatchObject({ gstRate: 18, taxable: '8000.00', cgst: '720.00', sgst: '720.00', total: '9440.00' });
+  it('rooms above 7,500 a night get no automatic GST; bill numbers are sequential and unique', async () => {
+    const stay = await checkIn('604', '9700060005', 1, 1); // 8000, no rate saved: no GST
+    expect((await roomRow('604')).currentStay.balance).toBe(8000);
+    const out = (await ctx.api().post(`${V1}/stays/${stay.id}/checkout`).set(staff()).send({ payments: [{ mode: 'CARD', amount: '8000.00', time: '12:00' }] }).expect(200)).body.data;
+    expect(out.finalBill.sections.find((s: any) => s.key === 'STAY')).toMatchObject({ gstRate: 0, taxable: '8000.00', cgst: '0.00', sgst: '0.00', total: '8000.00' });
+    expect(out).toMatchObject({ shortfall: 0, folioBalance: '0.00' });
     const numbers = (await ctx.model('Stay').find({ billNo: { $ne: null } }).lean()).map((s: any) => s.billNo);
     expect(new Set(numbers).size).toBe(numbers.length);
     const seqs = numbers.map((n: string) => Number(n.split('/')[2])).sort((a: number, b: number) => a - b);

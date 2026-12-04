@@ -93,10 +93,11 @@ export class StayViewService {
           guests: seg.guests,
           rate: seg.rate,
           nights: seg.nights,
-          gstPct: seg.gstPct ?? (stay.gst ? null : 12),
+          // The saved stay rate when there is one; older stays show the rate their line was charged at.
+          gstPct: stay.billTax ? stay.billTax.stay : (seg.gstPct ?? (stay.gst ? null : 12)),
           // rate × nights, before GST.
           amount: toD128(dec(seg.rate).times(seg.nights)),
-          // What the folio line charges for this segment: amount + 12% GST.
+          // What the folio line charges for this segment (before GST on new stays; GST is its own line).
           billed: seg.folioLineId ? (lineOf.get(String(seg.folioLineId))?.amount ?? null) : null,
         })),
         customerId: stay.customerId ?? null,

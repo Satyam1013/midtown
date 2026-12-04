@@ -12,6 +12,11 @@ export enum FolioSource {
   CREDIT = 'CREDIT',
   /** A check-out adjustment (discount, half day, complimentary); `section` says which part of the bill. */
   ADJUSTMENT = 'ADJUSTMENT',
+  /**
+   * GST at the rate staff saved for the stay, one line per section, kept in step
+   * with the section's charges by FolioService.syncGst. Never posted otherwise.
+   */
+  GST = 'GST',
 }
 
 @Schema({ collection: 'folio_lines', timestamps: true })
@@ -41,7 +46,7 @@ export class FolioLine {
   @Prop(ref('Kot', { required: false }))
   kotId: Types.ObjectId | null;
 
-  /** ADJUSTMENT lines: the bill section they change. */
+  /** ADJUSTMENT and GST lines: the bill section they belong to. */
   @Prop({ type: String, enum: ['STAY', 'FOOD', 'OTHER', null], default: null })
   section: 'STAY' | 'FOOD' | 'OTHER' | null;
 

@@ -33,10 +33,20 @@ export class StaysController {
     return this.bills.recordPrint(id, dto, user);
   }
 
-  /** Fixes the bill's GST rates per section (overwrites). In-house stays only; 409 STAY_CLOSED after check-out. */
+  /**
+   * Saves the stay's GST rates per section (overwrites); 0 means no GST. GST at these
+   * rates is added on top of the charges and the balance changes at once. The server
+   * never adds GST without them. In-house stays only; 409 STAY_CLOSED after check-out.
+   */
   @Put(':id/bill-tax')
   setBillTax(@Param('id', ParseObjectIdPipe) id: Types.ObjectId, @Body() dto: BillTaxDto, @CurrentUser() user: Principal) {
     return this.bills.setBillTax(id, dto, user);
+  }
+
+  /** Clears the saved rates: `billTax` becomes null and the stay has no GST. */
+  @Delete(':id/bill-tax')
+  clearBillTax(@Param('id', ParseObjectIdPipe) id: Types.ObjectId, @CurrentUser() user: Principal) {
+    return this.bills.clearBillTax(id, user);
   }
 
   @Roles(...MANAGEMENT)
