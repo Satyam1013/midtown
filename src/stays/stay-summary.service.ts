@@ -4,11 +4,10 @@ import { Model, Types } from 'mongoose';
 import { AuditAction, AuditLog } from '../audit/schemas/audit-log.schema';
 import { notFound } from '../common/errors';
 import { BusinessDateService } from '../common/services/business-date.service';
-import { GstService } from '../common/services/gst.service';
 import { dec } from '../common/utils/money';
 import { Customer } from '../customers/schemas/customer.schema';
 import { DayRegisterEntry, EntrySource } from '../entries/schemas/day-register-entry.schema';
-import { FolioLine } from '../folio/schemas/folio-line.schema';
+import { FolioLine, FolioSource } from '../folio/schemas/folio-line.schema';
 import { Room } from '../rooms/schemas/room.schema';
 import { User } from '../users/schemas/user.schema';
 import { StayGuest } from './schemas/stay-guest.schema';
@@ -43,7 +42,6 @@ export class StaySummaryService {
     @InjectModel(Room.name) private readonly rooms: Model<Room>,
     @InjectModel(FolioLine.name) private readonly folio: Model<FolioLine>,
     private readonly dates: BusinessDateService,
-    private readonly gst: GstService,
   ) {}
 
   async summary(stayId: Types.ObjectId) {
@@ -143,7 +141,8 @@ export class StaySummaryService {
   /**
    * Entries from before the exact effect was stored. A checkout adjustment is
    * read from its folio line; a rate change is (new − old rate) × nights left,
-   * plus GST as the stay was charged. Null when the log holds too little to tell.
+   * plus GST at the rate the stay's room line was actually charged (none on stays
+   * corrected to GST-as-entered). Null when the log holds too little to tell.
    */
   private async legacyEffect(action: AuditAction, d: any, stay: any): Promise<string | null> {
     if (action === AuditAction.STAY_ADJUSTMENT) {
@@ -156,9 +155,10 @@ export class StaySummaryService {
       base = dec(d.to.rate).minus(dec(d.from.rate)).times(Math.max(0, stay.nights - d.nightsBefore));
     }
     if (!base) return null;
-    if (!stay.gst) return money(base.times(1.12)); // stays from before configurable GST: 12% on top
-    const pct = this.gst.roomPct(d.to?.rate ?? stay.rate, stay.gst);
-    return money(this.gst.charge(base, pct, stay.gst.inclusive).total);
+    // The rate stored on the stay's room line; only lines from before breakups were stored (12% on top) have none.
+    const line = await this.folio.findOne({ stayId: stay._id, source: FolioSource.TARIFF }).sort({ createdAt: -1 }).setOptions({ withDeleted: true }).lean();
+    const pct = line ? (line.gstPct ?? 12) : 0;
+    return money(base.times(dec(100).plus(pct)).dividedBy(100));
   }
 
   private async roomNumbers(ids: unknown[]) {

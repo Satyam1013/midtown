@@ -1,6 +1,6 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { ArrayMinSize, IsArray, IsEnum, IsMongoId, IsNotEmpty, IsOptional, IsString, Matches, MaxLength, ValidateIf, ValidateNested } from 'class-validator';
+import { ArrayMinSize, IsArray, IsEnum, IsMongoId, IsNotEmpty, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, ValidateIf, ValidateNested } from 'class-validator';
 import { DateQueryDto, IsBusinessDate, IsDecimal } from '../../common/dto/common.dto';
 
 export enum InvoiceLineKind {
@@ -24,6 +24,13 @@ export class InvoiceLineDto {
   @IsDecimal({ min: '0' })
   @ApiProperty({ type: String })
   rate: string;
+
+  /** GST % as staff enter it, added on top of qty × rate. Omitted means no GST: there is no fixed rate. */
+  @IsOptional()
+  @IsNumber({ maxDecimalPlaces: 2, allowNaN: false, allowInfinity: false }, { message: 'gstPct must be a number with at most 2 decimals' })
+  @Min(0, { message: 'gstPct can’t be negative' }) @Max(100, { message: 'gstPct can be at most 100' })
+  @ApiPropertyOptional({ type: Number, example: 5, default: 0 })
+  gstPct?: number;
 }
 
 export class CreateInvoiceDto {

@@ -752,7 +752,22 @@ describe('API contract with the front-ends', () => {
     const res = await ctx.api().post(`${V1}/invoices`).set(staff())
       .send({ businessDate: open, party: 'Acme', partyGstin: null, stayId: null, lines: [{ description: 'Room', kind: 'ROOM', qty: 2, rate: '1000.00' }, { description: 'Food', kind: 'FOOD', qty: 1, rate: '100.00' }] })
       .expect(201);
-    expect(res.body.data).toMatchObject({ number: 'MT-000001', taxable: 2100, cgst: 122.5, sgst: 122.5, total: 2345 });
+    // No rate entered: no GST. There is no fixed rate by kind.
+    expect(res.body.data).toMatchObject({ number: 'MT-000001', taxable: 2100, cgst: 0, sgst: 0, total: 2100 });
+    expect(res.body.data.lines.map((l: any) => [l.sac, l.gstPct])).toEqual([['996311', 0], ['996331', 0]]);
+
+    // GST only as staff enter it, per line.
+    const taxed = await ctx.api().post(`${V1}/invoices`).set(staff())
+      .send({ businessDate: open, party: 'Acme', lines: [{ description: 'Room', kind: 'ROOM', qty: 2, rate: '1000.00', gstPct: 12 }, { description: 'Food', kind: 'FOOD', qty: 1, rate: '100.00', gstPct: 5 }] })
+      .expect(201);
+    expect(taxed.body.data).toMatchObject({ number: 'MT-000002', taxable: 2100, cgst: 122.5, sgst: 122.5, total: 2345 });
+
+    for (const gstPct of [-1, 101, 'abc', 5.125]) {
+      const bad = await ctx.api().post(`${V1}/invoices`).set(staff())
+        .send({ businessDate: open, party: 'Acme', lines: [{ description: 'Room', kind: 'ROOM', qty: 1, rate: '100.00', gstPct }] })
+        .expect(400);
+      expect(bad.body.message).toMatch(/gstPct/);
+    }
   });
 
   it('all eight reports build as JSON and XLSX; restricted to management', async () => {

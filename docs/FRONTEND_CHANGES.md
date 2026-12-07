@@ -973,3 +973,12 @@ The server no longer adds GST by itself. There is no default rate and no slab by
 - **Checkout `bill` breakdown** has a new `gst` field.
 - **Adjustments** (discount, half day, complimentary) are taken as entered. No GST is added to or taken out of them.
 - **Paid now.** Laundry and guest requests paid on the spot are charged their price, with no GST.
+
+### Manual invoices: GST only as entered
+
+`POST /invoices`: each line takes an optional `gstPct` (0–100, at most 2 decimals).
+
+- **No fixed rate.** Without `gstPct` the line has no GST. ROOM and FOOD lines no longer get 12% or 5% automatically.
+- **`kind` only sets the SAC code:** ROOM is 996311, FOOD is 996331.
+- **Errors.** An invalid `gstPct` returns `400 VALIDATION_ERROR`.
+- **Discounts.** Checkout adjustments (discount, half day, complimentary) come off after GST, exactly as entered.

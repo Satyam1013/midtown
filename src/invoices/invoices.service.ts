@@ -8,7 +8,7 @@ import { Paged } from '../common/interceptors/response.interceptor';
 import { Principal } from '../common/interfaces/principal';
 import { oid, oidOrNull } from '../common/pipes/parse-object-id.pipe';
 import { BusinessDateService } from '../common/services/business-date.service';
-import { FOOD_GST_PCT, ROOM_GST_PCT, TaxService } from '../common/services/tax.service';
+import { TaxService } from '../common/services/tax.service';
 import { dec, sum, toD128, toD128Exact } from '../common/utils/money';
 import { CounterService } from '../database/counter.service';
 import { TransactionService } from '../database/transaction.service';
@@ -16,9 +16,10 @@ import { Stay } from '../stays/schemas/stay.schema';
 import { CreateInvoiceDto, InvoiceLineKind, InvoiceQueryDto } from './dto/invoice.dto';
 import { Invoice } from './schemas/invoice.schema';
 
-const RULES = {
-  [InvoiceLineKind.ROOM]: { gstPct: ROOM_GST_PCT, sac: '996311' },
-  [InvoiceLineKind.FOOD]: { gstPct: FOOD_GST_PCT, sac: '996331' },
+/** The kind only decides the SAC code. GST is whatever rate staff enter on the line (none by default). */
+const SAC: Record<InvoiceLineKind, string> = {
+  [InvoiceLineKind.ROOM]: '996311',
+  [InvoiceLineKind.FOOD]: '996331',
 };
 
 @Injectable()
@@ -49,7 +50,7 @@ export class InvoicesService {
     if (dto.stayId && !(await this.stays.exists({ _id: dto.stayId }))) throw notFound('Stay');
 
     const lines = dto.lines.map((line) => {
-      const rule = RULES[line.kind];
+      const rule = { sac: SAC[line.kind], gstPct: String(line.gstPct ?? 0) };
       const bill = this.tax.breakup(dec(line.qty).times(dec(line.rate)), rule.gstPct);
       return { line, rule, bill };
     });
