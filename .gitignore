@@ -5,3 +5,6 @@ coverage/
 .env.*
 !.env.example
 *.tsbuildinfo
+
+# GST data reports (guest names): never commit
+gst-report-*.csv

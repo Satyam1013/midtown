@@ -96,7 +96,8 @@ async function main() {
     }
     if (rows.length) writeFileSync('gst-report-in-house.csv', ['room,guest,stayId,oldBalance,newBalance,change', ...rows].join('\n') + '\n');
     log.log(`In-house stays: ${inHouse.length}, with a balance to correct: ${affected}${rows.length ? ' (gst-report-in-house.csv)' : ''}`);
-    log.log(apply ? 'Corrected.' : 'Report only: nothing was changed. Run again with --apply to correct these in-house stays.');
+    if (!affected) log.log('Nothing to correct.');
+    else log.log(apply ? 'Corrected.' : 'Report only: nothing was changed. Run again with --apply to correct these in-house stays.');
 
     // ── checked-out stays: report only ───────────────────────────────────────
     const out = await stays.find({ status: StayStatus.CHECKED_OUT }).select('guestName roomId billNo billDate billTax').lean();
