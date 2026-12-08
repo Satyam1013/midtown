@@ -6,6 +6,7 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  Matches,
   Max,
   Min,
   MinLength,
@@ -27,6 +28,10 @@ export class EnvironmentVariables {
 
   @IsString() @IsNotEmpty()
   HOTEL_TIMEZONE = 'Asia/Kolkata';
+
+  /** A check-in before this time (HH:mm, hotel time) counts from the previous night. '00:00' turns it off. */
+  @Matches(/^([01]\d|2[0-3]):[0-5]\d$/)
+  EARLY_CHECK_IN_BEFORE = '08:00';
 
   @IsString() @IsNotEmpty()
   MONGODB_URI: string;

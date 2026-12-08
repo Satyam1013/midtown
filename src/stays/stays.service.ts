@@ -218,14 +218,17 @@ export class StaysService {
 
   async checkIn(dto: CheckInDto, user: Principal) {
     // Nights count from businessDate; an app that sends only the stamp checks in on that date.
-    const checkIn = dto.businessDate ?? dto.checkInDate ?? this.dates.today();
-    this.dates.assertAllowed(checkIn, user);
-    const { checkOut, nights } = this.stayLength(checkIn, dto.checkOut, dto.nights);
+    const day = dto.businessDate ?? dto.checkInDate ?? this.dates.today();
     const stamps = {
-      checkInDate: dto.checkInDate ?? checkIn,
+      checkInDate: dto.checkInDate ?? day,
       checkInTime: dto.checkInTime ?? this.dates.nowTime(),
       checkOutTime: dto.checkOutTime ?? null,
     };
+    // Arriving before 08:00 is the previous night's stay (1 AM on the 6th is the night
+    // of the 5th). If the business day is still the 5th, nights already count from it.
+    const checkIn = day === stamps.checkInDate ? this.dates.firstNight(day, stamps.checkInTime) : day;
+    this.dates.assertAllowed(checkIn, user);
+    const { checkOut, nights } = this.stayLength(checkIn, dto.checkOut, dto.nights);
     assertStampOrder({ ...stamps, checkOutDate: checkOut });
 
     const stayId = await this.tx.run(async ({ session, afterCommit }) => {

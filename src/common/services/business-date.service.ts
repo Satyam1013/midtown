@@ -10,9 +10,19 @@ const MAX_DAYS_BACK = 7;
 @Injectable()
 export class BusinessDateService {
   private readonly timeZone: string;
+  private readonly earlyCheckInBefore: string;
 
   constructor(config: ConfigService) {
     this.timeZone = config.get<string>('HOTEL_TIMEZONE', 'Asia/Kolkata');
+    this.earlyCheckInBefore = config.get<string>('EARLY_CHECK_IN_BEFORE', '08:00');
+  }
+
+  /**
+   * The date a check-in's first night belongs to: arriving before EARLY_CHECK_IN_BEFORE
+   * (08:00) means the guest had the room for the previous night, so it counts from then.
+   */
+  firstNight(date: string, time: string): string {
+    return time < this.earlyCheckInBefore ? this.addDays(date, -1) : date;
   }
 
   /** Today's calendar date in the hotel's timezone. */

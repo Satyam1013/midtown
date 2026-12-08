@@ -14,3 +14,6 @@ process.env.OTP_PROVIDER = 'console';
 process.env.STORAGE_DRIVER = 'gridfs';
 process.env.FRONTEND_MANAGER_URL = 'http://localhost:3000';
 process.env.FRONTEND_GUEST_URL = 'http://localhost:3000';
+// Check-ins stamped "now" would count from the previous night before 08:00, so a run
+// in the early morning would differ; test/early-check-in.spec.ts turns it on.
+process.env.EARLY_CHECK_IN_BEFORE ??= '00:00';

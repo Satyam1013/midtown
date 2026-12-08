@@ -1059,3 +1059,14 @@ Each settled KOT in `GET /kots` now has:
 - `settlement`: `{ amount, menuTotal, difference, adjustment, mode, businessDate, time, name, kotNumbers, entryId }`.
 
 Reprints should print `amountReceived` (falling back to `total` when it is `null`, which means not yet settled, or settled before this change).
+
+## Early check-in counts from the previous night
+
+A check-in stamped before **08:00** counts from the previous night. For example, `checkInDate: 2026-12-06, checkInTime: 01:00` gives `checkIn: 2026-12-05`.
+
+- **Nights.** Nights count from that date. With `checkOut: 2026-12-07`, that is 2 nights: the 5th and the 6th.
+- **Stamps.** The stamp itself stays as sent (`checkInDate` 6th, `checkInTime` 01:00), so the bill still shows when the guest arrived.
+- **Business day.** If the business day sent is already the previous date (the 5th was never closed), nothing shifts again.
+- **Night count instead of dates.** If the app sends `nights` without a `checkOut`, the early night is one of them.
+- **Setting.** The cutoff is the server setting `EARLY_CHECK_IN_BEFORE` (default `08:00`; `00:00` turns it off).
+- **Scope.** Only check-in uses this rule. Editing the stamps later with `PATCH /stays/:id` doesn't move nights, as before.
