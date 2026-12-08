@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsEnum, IsIn, IsDefined, IsInt, IsMongoId, IsNotEmpty, IsNumber, IsOptional, IsString, Max, MaxLength, Min, ValidateNested } from 'class-validator';
 import { IsAddress, IsBusinessDate, IsCalendarDate, IsClockTime, IsDecimal, IsGstin } from '../../common/dto/common.dto';
 import { PaymentMode } from '../../common/enums';
@@ -33,9 +33,22 @@ export enum AdjustmentKind {
   COMPLIMENTARY = 'COMPLIMENTARY',
 }
 
+/** DISCOUNT_FLAT, DISCOUNT_PERCENT… are all a discount: `amount` is what comes off. */
+const adjustmentKind = (v: unknown) => {
+  if (typeof v !== 'string') return v;
+  const k = v.trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (k.startsWith('DISCOUNT')) return AdjustmentKind.DISCOUNT;
+  if (k.startsWith('COMPLIMENTARY') || k === 'COMP') return AdjustmentKind.COMPLIMENTARY;
+  if (k.startsWith('HALF_DAY') || k === 'HALFDAY') return AdjustmentKind.HALF_DAY;
+  return k;
+};
+
+/** A discount, half day or complimentary item, at check-out or during the stay (PATCH /stays/:id). */
 export class CheckoutAdjustmentDto {
-  @ApiProperty({ enum: AdjustmentKind })
-  @IsEnum(AdjustmentKind)
+  /** DISCOUNT (also DISCOUNT_FLAT, DISCOUNT_PERCENT), HALF_DAY or COMPLIMENTARY. */
+  @ApiProperty({ enum: [...Object.values(AdjustmentKind), 'DISCOUNT_FLAT', 'DISCOUNT_PERCENT'] })
+  @Transform(({ value }) => adjustmentKind(value))
+  @IsEnum(AdjustmentKind, { message: 'kind must be DISCOUNT (or DISCOUNT_FLAT / DISCOUNT_PERCENT), HALF_DAY or COMPLIMENTARY' })
   kind: AdjustmentKind;
 
   /** What the app entered (a percentage or flat value); stored for the record. */
@@ -43,18 +56,29 @@ export class CheckoutAdjustmentDto {
   @IsOptional() @IsString() @MaxLength(20)
   value?: string;
 
-  @ApiProperty({ enum: ['STAY', 'FOOD', 'OTHER'] })
-  @IsIn(['STAY', 'FOOD', 'OTHER'])
-  section: 'STAY' | 'FOOD' | 'OTHER';
+  /** The part of the bill it applies to; ALL (any case) is the whole bill. A half day is always on the stay. */
+  @ApiProperty({ enum: ['STAY', 'FOOD', 'OTHER', 'ALL'] })
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim().toUpperCase() : value))
+  @IsIn(['STAY', 'FOOD', 'OTHER', 'ALL'], { message: 'section must be stay, food, other or all' })
+  section: 'STAY' | 'FOOD' | 'OTHER' | 'ALL';
 
-  /** How much the bill changes, GST included. Always positive; the kind decides the direction. */
+  /** How much the balance changes, as entered (GST is not added to or taken out of it). Always positive; the kind decides the direction. */
   @ApiProperty({ type: String })
   @IsDecimal({ positive: true })
   amount: string;
 
-  @ApiProperty({ type: String })
-  @IsString() @IsNotEmpty() @MaxLength(200)
-  reason: string;
+  @ApiPropertyOptional({ type: String })
+  @IsOptional() @IsString() @MaxLength(200)
+  reason?: string;
+
+  /** Accepted for the record (audit); the open business day is used. */
+  @ApiPropertyOptional({ type: String })
+  @IsOptional() @IsBusinessDate()
+  businessDate?: string;
+
+  @ApiPropertyOptional({ type: String })
+  @IsOptional() @IsClockTime()
+  time?: string;
 }
 
 export class SplitPaymentDto {
@@ -246,6 +270,11 @@ export class UpdateStayDto {
   @ApiPropertyOptional({ type: StayPaymentDto })
   @IsOptional() @ValidateNested() @Type(() => StayPaymentDto)
   payment?: StayPaymentDto;
+
+  /** Discounts (and half day, complimentary) during the stay: the balance changes at once, by exactly `amount`. */
+  @ApiPropertyOptional({ type: [CheckoutAdjustmentDto] })
+  @IsOptional() @IsArray() @ArrayMaxSize(10) @ValidateNested({ each: true }) @Type(() => CheckoutAdjustmentDto)
+  adjustments?: CheckoutAdjustmentDto[];
 }
 
 export class CheckOutDto {

@@ -449,6 +449,9 @@ export class StaysService {
         stay.roomCharges = segments as any;
         await stay.save({ session });
 
+        // Discounts during the stay: the balance changes at once, by the amount entered.
+        for (const adj of dto.adjustments ?? []) await this.applyAdjustment(stay, adj, openDate ?? this.dates.today(), user, session);
+
         let entry = null;
         if (dto.payment) entry = await this.postPayment(stay, room!.number, dto.payment, user, session);
 
@@ -960,19 +963,35 @@ export class StaysService {
    */
   private async applyAdjustment(stay: StayDocument, adj: CheckoutAdjustmentDto, businessDate: string, user: Principal, session: ClientSession) {
     const adds = adj.kind === AdjustmentKind.HALF_DAY;
-    if (adds && adj.section !== 'STAY') throw badRequest('INVALID_ADJUSTMENT', 'A half day is charged on the stay');
+    // A half day is charged on the stay, whatever section the app sent.
+    const section = adds ? 'STAY' : adj.section;
     if (!adds) {
-      const sources = { STAY: FolioSource.TARIFF, FOOD: FolioSource.FOOD, OTHER: FolioSource.OTHER }[adj.section];
-      const lines = await this.folioLines.find({ stayId: stay._id, $or: [{ source: sources }, { source: FolioSource.ADJUSTMENT, section: adj.section }] }).session(session).lean();
+      // Never more than what is charged: the section's charges (and earlier adjustments),
+      // or for ALL the whole bill, GST included.
+      const filter =
+        section === 'ALL'
+          ? { stayId: stay._id, source: { $nin: [FolioSource.PAYMENT, FolioSource.REFUND, FolioSource.CREDIT] } }
+          : {
+              stayId: stay._id,
+              $or: [
+                { source: { STAY: FolioSource.TARIFF, FOOD: FolioSource.FOOD, OTHER: FolioSource.OTHER }[section] },
+                { source: FolioSource.ADJUSTMENT, section },
+                { source: FolioSource.GST, section },
+              ],
+            };
+      const lines = await this.folioLines.find(filter).session(session).lean();
       const sectionTotal = lines.reduce((t, l) => t.plus(dec(l.amount)), dec(0));
       if (dec(adj.amount).gt(sectionTotal)) {
-        throw badRequest('ADJUSTMENT_TOO_HIGH', `The ${adj.section.toLowerCase()} charges are only ${sectionTotal.toFixed(2)}`);
+        const what = section === 'ALL' ? 'bill' : `${section.toLowerCase()} charges`;
+        throw badRequest('ADJUSTMENT_TOO_HIGH', `The discount is more than the ${what} (${Decimal.max(sectionTotal, 0).toFixed(2)})`);
       }
     }
     const amount = toD128(adds ? dec(adj.amount) : dec(adj.amount).negated());
     const label = { DISCOUNT: 'Discount', HALF_DAY: 'Half day', COMPLIMENTARY: 'Complimentary' }[adj.kind];
+    const detail = adj.reason?.trim() || (section === 'ALL' ? 'whole bill' : section.toLowerCase());
     const [line] = await this.folioLines.create(
-      [{ stayId: stay._id, source: FolioSource.ADJUSTMENT, section: adj.section, head: `${label}: ${adj.reason.trim()}`, amount, gstPct: 0, taxable: amount, cgst: toD128('0'), sgst: toD128('0') }],
+      // A whole-bill discount has no section; the bill shows it with the stay.
+      [{ stayId: stay._id, source: FolioSource.ADJUSTMENT, section: section === 'ALL' ? null : section, head: `${label}: ${detail}`, amount, gstPct: 0, taxable: amount, cgst: toD128('0'), sgst: toD128('0') }],
       { session },
     );
     await this.audit.record(AuditAction.STAY_ADJUSTMENT, stay._id, userObjectId(user), { folioLineId: line._id, ...adj, balanceEffect: line.amount }, session, businessDate);

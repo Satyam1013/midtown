@@ -982,3 +982,23 @@ The server no longer adds GST by itself. There is no default rate and no slab by
 - **`kind` only sets the SAC code:** ROOM is 996311, FOOD is 996331.
 - **Errors.** An invalid `gstPct` returns `400 VALIDATION_ERROR`.
 - **Discounts.** Checkout adjustments (discount, half day, complimentary) come off after GST, exactly as entered.
+
+### Discounts during the stay
+
+`PATCH /stays/:id` accepts `adjustments`, the same array as at checkout:
+
+```json
+{ "adjustments": [{ "kind": "DISCOUNT_FLAT", "value": "100.00", "section": "all", "amount": "100.00", "businessDate": "2026-12-08", "time": "11:33" }] }
+```
+
+- **`kind`:**
+  - `DISCOUNT`, `DISCOUNT_FLAT` and `DISCOUNT_PERCENT` are all a discount, and `amount` is what comes off.
+  - `HALF_DAY` adds, and is always on the stay.
+  - `COMPLIMENTARY` waives.
+- **`section`:** `stay`, `food`, `other` or `all` (any case). `all` is the whole bill and is shown with the stay on the bill.
+- **`amount`:** the balance changes by exactly this. It comes off after GST; no GST is added or removed.
+- **Optional fields:** `value`, `reason`, `businessDate` and `time` are kept for the record. Without a `reason` the line reads "Discount: whole bill".
+- **Errors.**
+  - More than the section (or bill) total returns `400 ADJUSTMENT_TOO_HIGH`, and the message gives the limit.
+  - An unknown kind or section returns `400 VALIDATION_ERROR`.
+- **Visibility.** Each adjustment is audited and shows in the stay summary.

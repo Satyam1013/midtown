@@ -161,4 +161,30 @@ describe('GST only as staff enter it', () => {
     expect(out).toMatchObject({ shortfall: 0, folioBalance: '0.00' });
     await vacate('802');
   });
+
+  it('PATCH /stays/:id takes a discount during the stay in the app\'s shape (DISCOUNT_FLAT, section all): the balance drops by exactly the amount', async () => {
+    const { stay } = await checkIn('806'); // 1075
+    await rates(stay.id, { stay: 5, food: 0, other: 0 }); // 1128.75
+    const patch = (adjustments: object[]) => ctx.api().patch(`${V1}/stays/${stay.id}`).set(staff()).send({ adjustments });
+    await patch([{ kind: 'DISCOUNT_FLAT', value: '100.00', section: 'all', amount: '100.00', businessDate: ctx.today, time: '11:33' }]).expect(200);
+    expect(await balance('806')).toBe(1028.75);
+    // GST stays on the charges: the discount comes off after it.
+    expect(await gstLines(stay.id)).toBe(1);
+    await patch([{ kind: 'DISCOUNT_PERCENT', value: '10', section: 'stay', amount: '50.00' }]).expect(200);
+    expect(await balance('806')).toBe(978.75);
+
+    const tooBig = await patch([{ kind: 'DISCOUNT_FLAT', section: 'all', amount: '5000.00' }]).expect(400);
+    expect(tooBig.body).toMatchObject({ code: 'ADJUSTMENT_TOO_HIGH', message: expect.stringContaining('bill') });
+    expect((await patch([{ kind: 'CASHBACK', section: 'all', amount: '1.00' }]).expect(400)).body.message).toMatch(/kind must be/);
+    expect((await patch([{ kind: 'DISCOUNT', section: 'rooms', amount: '1.00' }]).expect(400)).body.message).toMatch(/section must be/);
+    expect(await balance('806')).toBe(978.75);
+
+    const logs = await ctx.model('AuditLog').countDocuments({ stayId: stay.id, action: 'STAY_ADJUSTMENT' });
+    expect(logs).toBe(2);
+    // Check-out takes the same shape and settles on the same figure.
+    const out = (await ctx.api().post(`${V1}/stays/${stay.id}/checkout`).set(staff())
+      .send({ adjustments: [{ kind: 'DISCOUNT_FLAT', section: 'all', amount: '8.75' }], payment: { amount: '970.00', mode: 'CASH', time: '12:00' } }).expect(200)).body.data;
+    expect(out).toMatchObject({ shortfall: 0, folioBalance: '0.00' });
+    await vacate('806');
+  });
 });
