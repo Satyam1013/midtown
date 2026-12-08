@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Get, Headers, HttpCode, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Types } from 'mongoose';
 import { CurrentUser, OpenDayOnly, Roles } from '../common/decorators';
@@ -7,7 +7,7 @@ import { noPage } from '../daybook/open-day.empty';
 import { ALL_STAFF, DESK, Role } from '../common/enums';
 import { Principal } from '../common/interfaces/principal';
 import { oidOrNull, ParseObjectIdPipe } from '../common/pipes/parse-object-id.pipe';
-import { CreateKotDto, KotQueryDto, SetKotStatusDto, SettleBillDto } from './dto/kot.dto';
+import { CreateBillDto, CreateKotDto, KotQueryDto, SetKotStatusDto, SettleBillDto } from './dto/kot.dto';
 import { KotsService } from './kots.service';
 import { KotSource, KotStatus } from './schemas/kot.schema';
 
@@ -42,5 +42,16 @@ export class KotsController {
   @Post('bills/settle')
   settle(@Body() dto: SettleBillDto, @CurrentUser() user: Principal) {
     return this.kots.settle(dto, user);
+  }
+
+  /**
+   * A pay-now order placed and settled together (one transaction). `requestId` in the
+   * body, or an Idempotency-Key header, blocks duplicates: a retry returns the first bill.
+   */
+  @Roles(...DESK)
+  @HttpCode(200)
+  @Post('bills')
+  createBill(@Body() dto: CreateBillDto, @Headers('idempotency-key') key: string | undefined, @CurrentUser() user: Principal) {
+    return this.kots.createBill({ ...dto, requestId: dto.requestId ?? key?.trim() }, user);
   }
 }

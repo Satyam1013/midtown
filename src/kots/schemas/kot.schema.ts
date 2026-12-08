@@ -49,6 +49,45 @@ export class KotItem {
 }
 export const KotItemSchema = SchemaFactory.createForClass(KotItem);
 
+@Schema({ _id: false })
+export class KotSettlement {
+  /** The register line. */
+  @Prop(ref('DayRegisterEntry'))
+  entryId: Types.ObjectId;
+
+  /** Money received for the whole bill, as posted to the register. */
+  @Prop(money())
+  amount: Types.Decimal128;
+
+  /** Σ of the bill's KOT totals (menu prices). */
+  @Prop(money())
+  menuTotal: Types.Decimal128;
+
+  /** amount − menuTotal: negative is a discount, positive an extra charge, 0 none. */
+  @Prop(money())
+  difference: Types.Decimal128;
+
+  @Prop({ type: String, enum: ['NONE', 'DISCOUNT', 'EXTRA_CHARGE'], required: true })
+  adjustment: 'NONE' | 'DISCOUNT' | 'EXTRA_CHARGE';
+
+  @Prop({ type: String, required: true })
+  mode: string;
+
+  @Prop({ type: String, required: true })
+  businessDate: string;
+
+  @Prop({ type: String, required: true })
+  time: string;
+
+  /** Who the bill is for, as on the register line. */
+  @Prop({ type: String, default: '' })
+  name: string;
+
+  @Prop({ type: [Number], default: [] })
+  kotNumbers: number[];
+}
+export const KotSettlementSchema = SchemaFactory.createForClass(KotSettlement);
+
 @Schema({ collection: 'kots', timestamps: true })
 export class Kot {
   /** Running KOT number shown on the kitchen ticket. */
@@ -97,9 +136,17 @@ export class Kot {
   @Prop({ type: String, default: '' })
   note: string;
 
-  /** PAY_NOW KOTs: set when settled through POST /bills/settle. */
+  /** PAY_NOW KOTs: set when settled through POST /bills/settle or POST /bills. */
   @Prop({ type: Date, default: null })
   settledAt: Date | null;
+
+  /** What was actually taken for the bill this KOT was settled in (the same on every KOT of that bill). */
+  @Prop({ type: KotSettlementSchema, default: null })
+  settlement: KotSettlement | null;
+
+  /** POST /bills: the app's request id, so a retried request returns the first bill instead of a second one. */
+  @Prop({ type: String, default: null })
+  requestId: string | null;
 }
 
 export type KotDocument = HydratedDocument<Kot>;
@@ -110,3 +157,4 @@ KotSchema.index({ status: 1, createdAt: 1 }); // kitchen queue
 KotSchema.index({ stayId: 1, createdAt: -1 }); // guest order tracker
 KotSchema.index({ createdAt: -1 });
 KotSchema.index({ businessDate: 1, createdAt: -1 }); // daily list and date-range reports
+KotSchema.index({ requestId: 1 }, { unique: true, name: 'one_bill_per_request', partialFilterExpression: { requestId: { $type: 'string' } } });

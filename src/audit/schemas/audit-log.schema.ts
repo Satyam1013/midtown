@@ -31,6 +31,8 @@ export enum AuditAction {
   EXPENSE_DELETE = 'EXPENSE_DELETE',
   ONLINE_ORDER_STATUS = 'ONLINE_ORDER_STATUS',
   KOT_STATUS = 'KOT_STATUS',
+  /** A restaurant bill settled for an amount other than its menu total. */
+  KOT_BILL_ADJUSTMENT = 'KOT_BILL_ADJUSTMENT',
   BOOKING_NO_SHOW = 'BOOKING_NO_SHOW',
   WITHDRAW = 'WITHDRAW',
   LAUNDRY_ORDER = 'LAUNDRY_ORDER',

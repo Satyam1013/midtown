@@ -1002,3 +1002,60 @@ The server no longer adds GST by itself. There is no default rate and no slab by
   - More than the section (or bill) total returns `400 ADJUSTMENT_TOO_HIGH`, and the message gives the limit.
   - An unknown kind or section returns `400 VALIDATION_ERROR`.
 - **Visibility.** Each adjustment is audited and shows in the stay summary.
+
+## Restaurant bills: amount received, one-call bills, waiter, reprint
+
+### `POST /bills/settle`: optional `amount`
+
+```json
+{ "kotIds": ["…"], "mode": "UPI", "time": "13:05", "amount": "400.00", "customerName": "Mr Rao" }
+```
+
+- **`amount`** (optional) is the money actually taken. Send it only when it differs from the menu total.
+  - The register gets `amount`.
+  - The difference from the menu total is kept as a `DISCOUNT` (less taken) or an `EXTRA_CHARGE` (more taken), and is audited.
+  - It must be more than 0, with at most 2 decimals. Zero, negative or badly formed values return `400 VALIDATION_ERROR`, and nothing is settled.
+  - Without it, the register gets the menu total, as before.
+- **`customerName`** (optional) is the name for the register line. Without it the line uses the table, or the room's guest for room service.
+- **Register.** Each settlement makes exactly one register line, whatever the number of KOTs.
+  - The line has the open business day, `time`, `mode`, the amount and the name.
+  - Its `type` is `Restaurant` (or `Room service` for room orders paid on delivery).
+  - Its narration reads `Restaurant sale: KOT #12, #13`, plus `(menu 450.00, discount 50.00)` when there is a difference.
+- **Response.** Everything it had before, plus:
+  - `total`: still the menu total;
+  - `menuTotal`;
+  - `amount`: what was received. **Print this.**
+  - `difference`: `amount − menuTotal`, for example `"-50.00"`;
+  - `adjustment`: `NONE`, `DISCOUNT` or `EXTRA_CHARGE`;
+  - `mode`, `time`, `settlement`.
+
+### New `POST /bills`: create and settle in one call (desk)
+
+The same body as `POST /kots` (`tableLabel` or `stayId`, `items`, `waiterId`, `note`; `billTo` is always pay-now), plus the settle fields (`mode`, `time`, `amount?`, `customerName?`) and a **`requestId`**:
+
+```json
+{ "requestId": "3f6c2a7e-8a1b-4c55-9d0e-2b7f1c9a4e10", "tableLabel": "T4", "items": [{ "menuItemId": "…", "qty": 2 }],
+  "waiterId": "…", "mode": "CASH", "time": "20:10", "amount": "400.00" }
+```
+
+- **One transaction.** The KOT and its settlement are saved together. If anything fails, nothing is saved, so there is never an unpaid half order.
+- **`requestId`.**
+  - Make a new one for each bill (a UUID is ideal), and send the same one on every retry of that bill. It must be 8–100 letters, digits, `-` or `_`.
+  - It can also be sent as an `Idempotency-Key` header.
+  - A retry with an id already used returns the first bill with `replayed: true` and posts nothing. This holds even when the requests arrive at the same moment.
+  - Without one: `400 REQUEST_ID_REQUIRED`.
+- **Response.** `{ kot, …everything /bills/settle returns, replayed }`.
+- **Open day.** It needs an open business day, like settle.
+
+### Waiter
+
+`POST /kots` (and `POST /bills`) save `waiterId` on every order, pay-now included. Send it, and `GET /kots` returns `waiterName`. An unknown waiter returns `404`.
+
+### Reprint
+
+Each settled KOT in `GET /kots` now has:
+
+- `amountReceived`: the money taken for its bill;
+- `settlement`: `{ amount, menuTotal, difference, adjustment, mode, businessDate, time, name, kotNumbers, entryId }`.
+
+Reprints should print `amountReceived` (falling back to `total` when it is `null`, which means not yet settled, or settled before this change).
