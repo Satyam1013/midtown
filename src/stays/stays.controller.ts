@@ -67,8 +67,8 @@ export class StaysController {
 
   /** Guests (removed ones too), payments and price changes of a stay. Read only; arrays are never missing. */
   @Get(':id/summary')
-  summary(@Param('id', ParseObjectIdPipe) id: Types.ObjectId) {
-    return this.summaries.summary(id);
+  summary(@Param('id', ParseObjectIdPipe) id: Types.ObjectId, @CurrentUser() user: Principal) {
+    return this.summaries.summary(id, user);
   }
 
   /** One stay as the apps read it, with billTax (null until saved). */
@@ -107,6 +107,13 @@ export class StaysController {
   @Post(':id/shift')
   shift(@Param('id', ParseObjectIdPipe) id: Types.ObjectId, @Body() dto: ShiftRoomDto, @CurrentUser() user: Principal) {
     return this.stays.shift(id, dto, user);
+  }
+
+  /** The stay's invoice number (MTH-000001), given now if it has none; the same one ever after. No body. */
+  @HttpCode(200)
+  @Post(':id/invoice-number')
+  invoiceNumber(@Param('id', ParseObjectIdPipe) id: Types.ObjectId) {
+    return this.stays.invoiceNumber(id);
   }
 
   @HttpCode(200)

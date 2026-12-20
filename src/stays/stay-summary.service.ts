@@ -7,7 +7,12 @@ import { BusinessDateService } from '../common/services/business-date.service';
 import { dec } from '../common/utils/money';
 import { Customer } from '../customers/schemas/customer.schema';
 import { DayRegisterEntry, EntrySource } from '../entries/schemas/day-register-entry.schema';
+import { FolioService } from '../folio/folio.service';
 import { FolioLine, FolioSource } from '../folio/schemas/folio-line.schema';
+import { Principal } from '../common/interfaces/principal';
+import { KotsService } from '../kots/kots.service';
+import { LaundryService } from '../laundry/laundry.service';
+import { ServiceRequestsService } from '../service-requests/service-requests.service';
 import { Room } from '../rooms/schemas/room.schema';
 import { User } from '../users/schemas/user.schema';
 import { StayGuest } from './schemas/stay-guest.schema';
@@ -42,9 +47,13 @@ export class StaySummaryService {
     @InjectModel(Room.name) private readonly rooms: Model<Room>,
     @InjectModel(FolioLine.name) private readonly folio: Model<FolioLine>,
     private readonly dates: BusinessDateService,
+    private readonly folioService: FolioService,
+    private readonly kots: KotsService,
+    private readonly laundry: LaundryService,
+    private readonly requests: ServiceRequestsService,
   ) {}
 
-  async summary(stayId: Types.ObjectId) {
+  async summary(stayId: Types.ObjectId, user: Principal) {
     const stay = await this.stays.findById(stayId).lean();
     if (!stay) throw notFound('Stay');
     const [added, payments, logs] = await Promise.all([
@@ -97,7 +106,12 @@ export class StaySummaryService {
       const isRate = [AuditAction.GUEST_ADDED, AuditAction.GUEST_REMOVED, AuditAction.ROOM_SHIFT, AuditAction.GUEST_COUNT_CHANGE].includes(log.action);
       changes.push({
         id: String(log._id),
-        kind: log.action === AuditAction.STAY_ADJUSTMENT ? (d.kind ?? 'ADJUSTMENT') : log.action === AuditAction.STAY_EXTENDED ? 'EXTRA_NIGHTS' : log.action,
+        kind:
+          log.action === AuditAction.STAY_ADJUSTMENT
+            ? (d.kind ?? 'ADJUSTMENT')
+            : log.action === AuditAction.STAY_EXTENDED
+              ? (d.to?.nights ?? 0) < (d.from?.nights ?? 0) ? 'EARLY_CHECKOUT' : 'EXTRA_NIGHTS'
+              : log.action,
         label: await this.label(log.action, d, added),
         amount: effect ?? '0.00',
         // Only an estimate for changes made before the exact effect was recorded.
@@ -109,7 +123,31 @@ export class StaySummaryService {
         byName: nameOf.get(String(log.userId)) ?? null,
       });
     }
-    return { guests, payments: paymentRows, changes };
+    // Every order of the stay, from every day, in the same rows as their own lists (GET /kots,
+    // GET /laundry/orders, GET /service-requests); and the bill, as the customer history shows it.
+    const all = { stayId: String(stay._id), limit: 500 };
+    const [food, laundry, requests, bills] = await Promise.all([
+      this.kots.list(all as any),
+      this.laundry.list(all as any, user),
+      this.requests.list(all as any),
+      this.folioService.stayBills([stay._id]),
+    ]);
+    const b = bills.get(String(stay._id))!;
+    const bill = Object.fromEntries((['room', 'food', 'services', 'laundry', 'tax', 'discount', 'total'] as const).map((k) => [k, b[k].toFixed(2)]));
+    return {
+      nights: stay.nights,
+      bookedNights: stay.bookedNights ?? null,
+      invoiceNo: stay.invoiceNo ?? null,
+      checkOutDate: stamps.checkOutDate,
+      total: b.total.toFixed(2),
+      guests,
+      payments: paymentRows,
+      changes,
+      foodOrders: food.items,
+      laundryOrders: laundry.items,
+      serviceRequests: requests.items,
+      bill,
+    };
   }
 
   private async label(action: AuditAction, d: any, added: { _id: Types.ObjectId; name: string }[]) {

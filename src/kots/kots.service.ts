@@ -80,7 +80,8 @@ export class KotsService {
     const day = q.date ?? (await this.daybook.openDate()) ?? this.dates.today();
     if (q.stayId) {
       filter.stayId = new Types.ObjectId(q.stayId);
-      // An in-house stay's KOTs from every day: its checkout bill needs them.
+      // Every day's KOTs of the stay (checkout bill, stay history); one day only if asked
+      // for a stay no longer in house.
       const open = await this.stays.exists({ _id: filter.stayId, status: StayStatus.IN_HOUSE });
       if (q.date && !open) filter.businessDate = q.date;
     } else {

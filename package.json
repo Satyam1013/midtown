@@ -27,7 +27,11 @@
     "migrate:portal-fields": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-portal-fields.ts",
     "migrate:kot-item-categories": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-kot-item-categories.ts",
     "migrate:phase4": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-phase4.ts",
-    "migrate:gst-on-top": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-gst-on-top.ts"
+    "migrate:gst-on-top": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-gst-on-top.ts",
+    "migrate:early-checkout": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-early-checkout.ts",
+    "migrate:invoice-numbers": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-invoice-numbers.ts",
+    "migrate:bookings": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-bookings.ts",
+    "migrate:stay-bills": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-stay-bills.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1175.0",

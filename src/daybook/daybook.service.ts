@@ -78,7 +78,7 @@ export class DaybookService {
 
   /**
    * Closing a day: every CONFIRMED or ARRIVING booking due on or before it, and not
-   * checked in, becomes NO_SHOW, each with an audit entry. Other statuses are left alone.
+   * checked in, becomes EXPIRED, each with an audit entry. Other statuses are left alone.
    */
   private async markNoShows(closedDate: string, user: Principal, session: ClientSession): Promise<string[]> {
     const due = await this.bookings
@@ -89,14 +89,14 @@ export class DaybookService {
     const marked: string[] = [];
     for (const b of due) {
       // Conditional, so a check-in racing the close keeps its booking.
-      const res = await this.bookings.updateOne({ _id: b._id, status: b.status }, { $set: { status: BookingStatus.NO_SHOW } }, { session });
+      const res = await this.bookings.updateOne({ _id: b._id, status: b.status }, { $set: { status: BookingStatus.EXPIRED, expiredOn: closedDate } }, { session });
       if (!res.modifiedCount) continue;
       marked.push(String(b._id));
       await this.audit.record(
         AuditAction.BOOKING_NO_SHOW,
         null,
         userObjectId(user),
-        { bookingId: String(b._id), ref: b.ref, source: b.source, guestName: b.guestName, arrivalDate: b.arrivalDate, from: b.status, to: BookingStatus.NO_SHOW },
+        { bookingId: String(b._id), ref: b.ref, source: b.source, guestName: b.guestName, arrivalDate: b.arrivalDate, from: b.status, to: BookingStatus.EXPIRED },
         session,
         closedDate,
       );
@@ -180,7 +180,9 @@ export class DaybookService {
           dto.businessDate,
         );
         afterCommit(() => this.events.toHotel('daybook.closed', { businessDate: dto.businessDate, status: 'OPEN' }));
-        // The new day's arrivals take their rooms.
+        // Bookings whose arrival date is now past expire (catching up on days never closed),
+        // and the new day's arrivals take their rooms.
+        await this.holds.expireBookings(session, afterCommit);
         await this.holds.syncAll(session, afterCommit);
         return day;
       });
@@ -250,7 +252,7 @@ export class DaybookService {
         await this.holds.syncAll(session, afterCommit);
         afterCommit(() => {
           this.events.toHotel('daybook.closed', { businessDate: day.businessDate, status: 'CLOSED' });
-          for (const id of noShows) this.events.toHotel('booking.updated', { id, status: BookingStatus.NO_SHOW });
+          for (const id of noShows) this.events.toHotel('booking.updated', { id, status: BookingStatus.EXPIRED });
         });
         return day;
       })

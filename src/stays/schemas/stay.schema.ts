@@ -95,8 +95,17 @@ export class Stay {
   @Prop({ type: String, default: null })
   checkOutTime: string | null;
 
+  /** Nights billed. Shortened by an early check-out (then bookedNights keeps the original). */
   @Prop({ required: true, min: 1 })
   nights: number;
+
+  /** Nights before the first shortening; null when the stay was never shortened. Never overwritten. */
+  @Prop({ type: Number, default: null })
+  bookedNights: number | null;
+
+  /** Planned check-out before the first shortening; null when never shortened. Never overwritten. */
+  @Prop({ type: String, default: null })
+  bookedCheckOutDate: string | null;
 
   /** Current nightly rate, before GST (the last segment's). */
   @Prop(money())
@@ -123,6 +132,20 @@ export class Stay {
   /** GST mode fixed at check-in. Null on older stays, which keep 12% on top. */
   @Prop({ type: { inclusive: { type: Boolean, required: true } }, default: null, _id: false })
   gst: { inclusive: boolean } | null;
+
+  /**
+   * Invoice number, MTH-000001 onwards: given once, when the bill is first printed
+   * (POST /stays/:id/invoice-number) or at check-out, and never changed or reused.
+   */
+  @Prop({ type: String, default: null })
+  invoiceNo: string | null;
+
+  /** Set when a stay with an invoice number is deleted: the number stays cancelled, never reused. */
+  @Prop({ type: Date, default: null })
+  invoiceCancelledAt: Date | null;
+
+  @Prop({ type: Types.ObjectId, default: null })
+  invoiceCancelledByUserId: Types.ObjectId | null;
 
   /** Sequential bill number, e.g. MTH/2026-27/00123, given once at check-out. */
   @Prop({ type: String, default: null })
@@ -173,6 +196,8 @@ export type StayDocument = HydratedDocument<Stay>;
 export const StaySchema = buildSchema(Stay);
 StaySchema.index({ customerId: 1, checkIn: -1 });
 StaySchema.index({ billNo: 1 }, { unique: true, name: 'one_bill_number', partialFilterExpression: { billNo: { $type: 'string' } } });
+// Deleted stays keep their number too, so it can never be given again.
+StaySchema.index({ invoiceNo: 1 }, { unique: true, name: 'one_invoice_number', partialFilterExpression: { invoiceNo: { $type: 'string' } } });
 
 // At most one live in-house stay per room.
 StaySchema.index(

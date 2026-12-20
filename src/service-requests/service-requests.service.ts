@@ -59,7 +59,9 @@ export class ServiceRequestsService {
       this.requests.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
       this.requests.countDocuments(filter),
     ]);
-    return new Paged(await withStayLabels(this.stays, items), { page, limit, total });
+    // price: what the request was charged (null until charged); billTo: ROOM (on the stay bill) or PAY_NOW.
+    const rows = (await withStayLabels(this.stays, items)).map((r) => ({ ...r, price: r.chargeAmount ?? null, billTo: r.chargeBillTo ?? null }));
+    return new Paged(rows, { page, limit, total });
   }
 
   listForStay(stayId: Types.ObjectId) {

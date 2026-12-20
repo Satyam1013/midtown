@@ -21,8 +21,13 @@ export enum BookingStatus {
   /** Every room of the booking has checked out. */
   CHECKED_OUT = 'CHECKED_OUT',
   CANCELLED = 'CANCELLED',
-  /** Didn't arrive by the end of the arrival day; set when that business day closes. */
+  /** Older name of EXPIRED; still accepted, and turned into EXPIRED when bookings are read. */
   NO_SHOW = 'NO_SHOW',
+  /**
+   * Not checked in, and the arrival date is before the business date (the open day,
+   * else today). Holds no room. A new arrival date (today or later) brings it back as ARRIVING.
+   */
+  EXPIRED = 'EXPIRED',
 }
 
 @Schema({ collection: 'bookings', timestamps: true })
@@ -105,6 +110,10 @@ export class Booking {
 
   @Prop({ type: String, default: '' })
   note: string;
+
+  /** The business date on which the booking expired; null otherwise. */
+  @Prop({ type: String, default: null })
+  expiredOn: string | null;
 }
 
 export type BookingDocument = HydratedDocument<Booking>;

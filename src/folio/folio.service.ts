@@ -26,6 +26,20 @@ export function gstOn(base: Decimal, pct: number) {
   return { taxable: base, tax, cgst, sgst: tax.minus(cgst) };
 }
 
+/** A stay's bill by part (see FolioService.stayBills). */
+export interface StayBill {
+  room: Decimal;
+  food: Decimal;
+  services: Decimal;
+  laundry: Decimal;
+  tax: Decimal;
+  discount: Decimal;
+  total: Decimal;
+  paid: Decimal;
+  credit: Decimal;
+  balance: Decimal;
+}
+
 @Injectable()
 export class FolioService {
   constructor(
@@ -100,6 +114,66 @@ export class FolioService {
         total: total.minus(paid).toFixed(2),
       },
     };
+  }
+
+  /**
+   * The stay bill, from the folio, per stay. Every charge is on the folio exactly once:
+   * room nights (TARIFF), room-billed food (FOOD, one line per KOT; a cancelled KOT's line
+   * is removed), charged services (OTHER), delivered room laundry (OTHER with
+   * laundryOrderId), GST at the saved rates (GST) and adjustments. Paid-now food,
+   * services and laundry never reach the folio, so they are not on the stay bill.
+   *   total = room + food + services + laundry + tax − discount
+   *   balance = total − paid − credit (moved to the customer's credit at check-out)
+   * A positive adjustment (half day) counts with its section; a negative one is the discount.
+   */
+  async stayBills(stayIds: Types.ObjectId[], session?: ClientSession) {
+    const lines = await this.lines
+      .find({ stayId: { $in: stayIds }, deletedAt: null })
+      .select('stayId source amount laundryOrderId section')
+      .session(session ?? null)
+      .lean();
+    const zero = () => ({ room: dec(0), food: dec(0), services: dec(0), laundry: dec(0), tax: dec(0), discount: dec(0), paid: dec(0), credit: dec(0) });
+    const acc = new Map<string, ReturnType<typeof zero>>(stayIds.map((id) => [String(id), zero()]));
+    for (const l of lines) {
+      const b = acc.get(String(l.stayId));
+      if (!b) continue;
+      const amount = dec(l.amount);
+      switch (l.source) {
+        case FolioSource.TARIFF:
+          b.room = b.room.plus(amount);
+          break;
+        case FolioSource.FOOD:
+          b.food = b.food.plus(amount);
+          break;
+        case FolioSource.OTHER:
+          if (l.laundryOrderId) b.laundry = b.laundry.plus(amount);
+          else b.services = b.services.plus(amount);
+          break;
+        case FolioSource.GST:
+          b.tax = b.tax.plus(amount);
+          break;
+        case FolioSource.ADJUSTMENT:
+          if (amount.isNegative()) b.discount = b.discount.minus(amount);
+          else if (l.section === 'FOOD') b.food = b.food.plus(amount);
+          else if (l.section === 'OTHER') b.services = b.services.plus(amount);
+          else b.room = b.room.plus(amount);
+          break;
+        case FolioSource.PAYMENT:
+        case FolioSource.REFUND:
+          // Payments are negative on the folio and refunds positive.
+          b.paid = b.paid.minus(amount);
+          break;
+        case FolioSource.CREDIT:
+          b.credit = b.credit.minus(amount);
+          break;
+      }
+    }
+    const out = new Map<string, StayBill>();
+    for (const [id, b] of acc) {
+      const total = b.room.plus(b.food).plus(b.services).plus(b.laundry).plus(b.tax).minus(b.discount);
+      out.set(id, { ...b, total, balance: total.minus(b.paid).minus(b.credit) });
+    }
+    return out;
   }
 
   /** Balance per stay, from a single aggregation. */

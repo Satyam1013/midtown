@@ -2,6 +2,9 @@ import { Logger, Module, OnModuleInit } from '@nestjs/common';
 import { InjectConnection } from '@nestjs/mongoose';
 import { Connection } from 'mongoose';
 import { FolioModule } from '../folio/folio.module';
+import { KotsModule } from '../kots/kots.module';
+import { LaundryModule } from '../laundry/laundry.module';
+import { ServiceRequestsModule } from '../service-requests/service-requests.module';
 import { DaybookModule } from '../daybook/daybook.module';
 import { EntriesModule } from '../entries/entries.module';
 import { StaysController } from './stays.controller';
@@ -10,7 +13,7 @@ import { StayViewService } from './stay-view.service';
 import { StaysService } from './stays.service';
 import { StayBillService } from './stay-bill.service';
 
-@Module({ imports: [FolioModule, DaybookModule, EntriesModule], controllers: [StaysController], providers: [StaysService, StayViewService, StayBillService, StaySummaryService], exports: [StaysService, StayViewService, StayBillService] })
+@Module({ imports: [FolioModule, DaybookModule, EntriesModule, KotsModule, LaundryModule, ServiceRequestsModule], controllers: [StaysController], providers: [StaysService, StayViewService, StayBillService, StaySummaryService], exports: [StaysService, StayViewService, StayBillService] })
 export class StaysModule implements OnModuleInit {
   constructor(@InjectConnection() private readonly connection: Connection) {}
 

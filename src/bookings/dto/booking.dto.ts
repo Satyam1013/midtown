@@ -101,16 +101,34 @@ export class CreateBookingDto {
   note?: string;
 }
 
+/** NO_SHOW is the older name of EXPIRED. */
+const expiredAlias = (v: unknown) => (v === BookingStatus.NO_SHOW ? BookingStatus.EXPIRED : v);
+
 export class SetBookingStatusDto {
+  @Transform(({ value }) => expiredAlias(value))
   @IsEnum(BookingStatus)
   @ApiProperty({ enum: BookingStatus })
   status: BookingStatus;
 }
 
 const statusList = () =>
-  Transform(({ value }) => (typeof value === 'string' ? value.split(',').map((s) => s.trim()).filter(Boolean) : value));
+  Transform(({ value }) => {
+    const list = typeof value === 'string' ? value.split(',').map((s) => s.trim()).filter(Boolean) : value;
+    return Array.isArray(list) ? [...new Set(list.map(expiredAlias))] : list;
+  });
+
+export const BOOKING_VIEWS = ['upcoming', 'expired', 'cancelled'] as const;
+export type BookingView = (typeof BOOKING_VIEWS)[number];
 
 export class BookingQueryDto extends PageQueryDto {
+  /**
+   * upcoming: arrival today or later, not checked in (or out), not cancelled or expired.
+   * expired: EXPIRED. cancelled: CANCELLED. Without it, every booking.
+   */
+  @IsOptional() @Transform(({ value }) => (typeof value === 'string' ? value.toLowerCase() : value)) @IsIn(BOOKING_VIEWS)
+  @ApiPropertyOptional({ enum: BOOKING_VIEWS })
+  view?: BookingView;
+
   /** One status, or several comma-separated. */
   @IsOptional() @statusList() @IsArray() @IsEnum(BookingStatus, { each: true })
   @ApiPropertyOptional({ type: String, example: 'CONFIRMED,ARRIVING' })
@@ -138,7 +156,7 @@ export class BookingQueryDto extends PageQueryDto {
 }
 
 /** Statuses the desk may set by editing a booking. */
-export const EDITABLE_STATUSES = [BookingStatus.ARRIVING, BookingStatus.CONFIRMED, BookingStatus.CHECKED_IN, BookingStatus.CANCELLED, BookingStatus.NO_SHOW] as const;
+export const EDITABLE_STATUSES = [BookingStatus.ARRIVING, BookingStatus.CONFIRMED, BookingStatus.CHECKED_IN, BookingStatus.CANCELLED, BookingStatus.EXPIRED] as const;
 
 /** PATCH /bookings/:id: every field optional; a missing field is left as it is. */
 export class UpdateBookingDto {
@@ -196,7 +214,7 @@ export class UpdateBookingDto {
   @ApiPropertyOptional({ type: String })
   payment?: string;
 
-  @IsOptional() @IsIn(EDITABLE_STATUSES)
+  @IsOptional() @Transform(({ value }) => expiredAlias(value)) @IsIn(EDITABLE_STATUSES)
   @ApiPropertyOptional({ enum: EDITABLE_STATUSES })
   status?: (typeof EDITABLE_STATUSES)[number];
 

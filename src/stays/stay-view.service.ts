@@ -83,6 +83,10 @@ export class StayViewService {
         billTax: billTaxView(stay.billTax),
         guestAddress: stay.guestAddress ?? null,
         guestGstin: stay.guestGstin ?? null,
+        // nights is what is billed; bookedNights the original when the stay was shortened.
+        bookedNights: stay.bookedNights ?? null,
+        invoiceNo: stay.invoiceNo ?? null,
+        bookedCheckOutDate: stay.bookedCheckOutDate ?? null,
         ...stayStamps(stay, (d) => this.dates.nowTime(d)),
         guests: stay.guests ?? 1,
         roomCharges: segments.map((seg: any) => ({

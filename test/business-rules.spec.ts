@@ -467,7 +467,9 @@ describe('Guest security and orders', () => {
 
   it('a booking with two rooms: per-room orders and requests; checked out when both rooms are', async () => {
     const types = (await ctx.api().get(`${V1}/guest/room-types`).set(bearer(guestA))).body.data;
-    const booking = await multiRoomBooking(ctx, { source: 'Walk-in', guestName: 'Family C', phone: '9700000003', rooms: [{ roomTypeId: types[0].id, guests: 2 }, { roomTypeId: types[0].id, guests: 2 }], arrivalDate: ctx.today, departureDate: '2027-12-31', amount: '1000.00' });
+    // Arrives on the open business day (ahead of the calendar here): earlier dates are refused.
+    const openDay = (((await ctx.model('DayBook').findOne({ status: 'OPEN' }).lean()) as any)?.businessDate as string) ?? ctx.today;
+    const booking = await multiRoomBooking(ctx, { source: 'Walk-in', guestName: 'Family C', phone: '9700000003', rooms: [{ roomTypeId: types[0].id, guests: 2 }, { roomTypeId: types[0].id, guests: 2 }], arrivalDate: openDay, departureDate: '2027-12-31', amount: '1000.00' });
     const guestC = await guestLogin('9700000003');
     const inRoom = async (number: string, name: string) =>
       (await ctx.api().post(`${V1}/stays`).set(staff()).send({ roomId: await ctx.roomId(number), guestName: name, phone: '9700000003', nights: 2, bookingId: booking.id }).expect(201)).body.data.stay;

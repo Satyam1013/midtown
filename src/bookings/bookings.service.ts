@@ -28,8 +28,38 @@ import { TransactionService } from '../database/transaction.service';
 import { EventsService } from '../notifications/events.service';
 import { RoomTypesService } from '../room-types/room-types.service';
 import { RoomType } from '../room-types/schemas/room-type.schema';
-import { BookingQueryDto, CreateBookingDto, GuestBookingDto, UpdateBookingDto } from './dto/booking.dto';
+import { BookingQueryDto, BookingView, CreateBookingDto, GuestBookingDto, UpdateBookingDto } from './dto/booking.dto';
 import { Booking, BookingSource, BookingStatus } from './schemas/booking.schema';
+
+/** Not arrived yet: upcoming while the arrival date is today or later. */
+const UPCOMING = [BookingStatus.REQUESTED, BookingStatus.CONFIRMED, BookingStatus.ARRIVING];
+const VIEW_FILTER: Record<BookingView, (today: string) => Record<string, unknown>> = {
+  upcoming: (today) => ({ status: { $in: UPCOMING }, arrivalDate: { $gte: today } }),
+  expired: () => ({ status: { $in: [BookingStatus.EXPIRED, BookingStatus.NO_SHOW] } }),
+  cancelled: () => ({ status: BookingStatus.CANCELLED }),
+};
+
+/** A GET /bookings row: every field the lists need, dates as plain YYYY-MM-DD. */
+const bookingRow = <T extends Record<string, any>>(b: T) => ({
+  ...b,
+  id: b._id,
+  source: b.source,
+  ref: b.ref ?? null,
+  guestName: b.guestName,
+  phone: b.phone ?? '',
+  roomId: b.roomId ?? null,
+  roomNumber: b.roomNumber ?? null,
+  roomTypeId: b.roomTypeId ?? null,
+  rooms: b.rooms ?? 1,
+  pax: b.pax ?? 1,
+  arrivalDate: b.arrivalDate,
+  departureDate: b.departureDate,
+  amount: b.amount,
+  payment: b.payment ?? '',
+  note: b.note ?? '',
+  status: b.status === BookingStatus.NO_SHOW ? BookingStatus.EXPIRED : b.status,
+  expiredOn: b.expiredOn ?? null,
+});
 
 @Injectable()
 export class BookingsService {
@@ -48,10 +78,16 @@ export class BookingsService {
     private readonly holds: RoomHoldsService,
   ) {}
 
-  /** Soonest arrival first. */
+  /**
+   * Every booking unless filtered; paged only when `page` or `limit` is sent.
+   * Upcoming ones first (arrival today or later, soonest first), then the rest
+   * (expired, cancelled, checked in or out: latest arrival first); ties by guest name.
+   * Bookings whose arrival date has passed are marked EXPIRED first.
+   */
   async list(q: BookingQueryDto) {
-    const { page, limit, skip } = pageOf(q);
     if (q.from && q.to && q.to < q.from) throw badRequest('INVALID_RANGE', '`from` must not be after `to`');
+    await this.holds.expireBookings();
+    const today = await this.holds.today();
     const status: Record<string, unknown> = {};
     if (q.status?.length) status.$in = q.status;
     if (q.excludeStatus?.length) status.$nin = q.excludeStatus;
@@ -59,12 +95,23 @@ export class BookingsService {
     if (q.date) arrival.$eq = q.date;
     if (q.from) arrival.$gte = q.from;
     if (q.to) arrival.$lte = q.to;
-    const filter = { ...(Object.keys(status).length ? { status } : {}), ...(Object.keys(arrival).length ? { arrivalDate: arrival } : {}) };
-    const [items, total] = await Promise.all([
-      this.bookings.find(filter).sort({ arrivalDate: 1, createdAt: 1 }).skip(skip).limit(limit).lean(),
-      this.bookings.countDocuments(filter),
-    ]);
-    return new Paged(await this.withRoomNumbers(items), { page, limit, total });
+    const filter: Record<string, unknown> = { ...(Object.keys(status).length ? { status } : {}), ...(Object.keys(arrival).length ? { arrivalDate: arrival } : {}) };
+    const view = q.view ? VIEW_FILTER[q.view](today) : null;
+    const all = await this.bookings.find(view ? { $and: [filter, view] } : filter).lean();
+
+    const upcoming = (b: { status: BookingStatus; arrivalDate: string }) => UPCOMING.includes(b.status) && b.arrivalDate >= today;
+    all.sort((a, b) => {
+      const ua = upcoming(a);
+      const ub = upcoming(b);
+      if (ua !== ub) return ua ? -1 : 1;
+      if (a.arrivalDate !== b.arrivalDate) return (a.arrivalDate < b.arrivalDate ? -1 : 1) * (ua ? 1 : -1);
+      return a.guestName.localeCompare(b.guestName, 'en', { sensitivity: 'base' }) || String(a._id).localeCompare(String(b._id));
+    });
+
+    const paged = q.page !== undefined || q.limit !== undefined;
+    const { page, limit, skip } = paged ? pageOf(q) : { page: 1, limit: Math.max(all.length, 1), skip: 0 };
+    const rows = await this.withRoomNumbers(all.slice(skip, skip + limit));
+    return new Paged(rows.map(bookingRow), { page, limit, total: all.length });
   }
 
   /** Adds roomNumber, as GET /bookings shows each booking. */
@@ -88,6 +135,7 @@ export class BookingsService {
       lines = [{ roomTypeId: String(room.roomTypeId), guests: dto.pax ?? lines?.[0]?.guests ?? 1 }];
     }
     if (!lines?.length) throw badRequest('ROOM_REQUIRED', 'Choose the room for this booking');
+    await this.assertNotPast(dto.arrivalDate);
     const priced = await this.priceLines({ ...dto, rooms: lines, pax: dto.roomId ? null : dto.pax }, { maxNights: null });
     const ota = OTA_SOURCES.includes(dto.source);
     if (ota && dto.amount === undefined) throw badRequest('AMOUNT_REQUIRED', 'Enter the amount the OTA booking was sold for');
@@ -251,10 +299,12 @@ export class BookingsService {
    * change alone keeps each room's booked rate and only changes the nights.
    */
   async update(id: Types.ObjectId, dto: UpdateBookingDto, user: Principal) {
+    await this.holds.expireBookings();
     try {
       const booking = await this.tx.run(async ({ session }) => {
         const b = await this.bookings.findById(id).session(session);
         if (!b) throw notFound('Booking');
+        const today = await this.holds.today(session);
         const before = b.toObject();
         const lines = b.roomLines;
         const oldRoomId = b.roomId;
@@ -275,7 +325,10 @@ export class BookingsService {
           throw conflict('BOOKING_LOCKED', 'A room of this booking is checked in: arrival, room, room type and guests can no longer change');
         }
 
-        if (b.status === BookingStatus.NO_SHOW && dto.status && dto.status !== BookingStatus.NO_SHOW && dto.status !== BookingStatus.CANCELLED) {
+        // A changed arrival date may not be in the past; an unchanged one may (an expired booking can still be edited or cancelled).
+        if (arrivalChanged && dto.arrivalDate! < today) throw badRequest('ARRIVAL_IN_PAST', 'The arrival date cannot be in the past');
+        const wasExpired = b.status === BookingStatus.EXPIRED || b.status === BookingStatus.NO_SHOW;
+        if (wasExpired && dto.status && dto.status !== BookingStatus.EXPIRED && dto.status !== BookingStatus.CANCELLED && dto.status !== BookingStatus.CHECKED_IN) {
           if (!arrivalChanged) throw badRequest('ARRIVAL_REQUIRED', 'Give the new arrival date for a guest who is coming late');
         }
         const arrivalDate = dto.arrivalDate ?? b.arrivalDate;
@@ -311,6 +364,10 @@ export class BookingsService {
         if (dto.payment !== undefined) b.payment = dto.payment;
         if (dto.note !== undefined) b.note = dto.note;
         if (dto.status !== undefined) b.status = dto.status;
+        // A new arrival date (today or later) brings an expired booking back.
+        else if (wasExpired && arrivalChanged) b.status = BookingStatus.ARRIVING;
+        if (b.status !== BookingStatus.EXPIRED) b.expiredOn = null;
+        else if (!b.expiredOn) b.expiredOn = today;
 
         // Hold the room again whenever what it is held for changed, or the booking comes back to life.
         const datesChanged = arrivalChanged || (dto.departureDate !== undefined && dto.departureDate !== before.departureDate);
@@ -334,7 +391,7 @@ export class BookingsService {
       });
       this.events.toHotel('booking.updated', { id: String(booking._id), status: booking.status, source: booking.source });
       const [shown] = await this.withRoomNumbers([(await this.bookings.findById(id).lean())!]);
-      return shown;
+      return bookingRow(shown);
     } catch (err: any) {
       if (err?.code === 11000) throw conflict('BOOKING_EXISTS', 'A booking with this source and reference already exists');
       throw err;
@@ -387,6 +444,11 @@ export class BookingsService {
     const type = await this.types.findById(id).lean();
     if (!type) throw notFound('Room type');
     return type;
+  }
+
+  /** New bookings and changed arrival dates: not before the business date (the open day, else today). */
+  private async assertNotPast(arrival: string) {
+    if (arrival < (await this.holds.today())) throw badRequest('ARRIVAL_IN_PAST', 'The arrival date cannot be in the past');
   }
 
   private assertDates(arrival: string, departure: string) {

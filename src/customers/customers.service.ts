@@ -1,3 +1,4 @@
+import { FolioService } from '../folio/folio.service';
 import { Injectable } from '@nestjs/common';
 import Decimal from 'decimal.js';
 import { InjectModel } from '@nestjs/mongoose';
@@ -51,6 +52,7 @@ export class CustomersService {
     @InjectModel(Room.name) private readonly rooms: Model<Room>,
     @InjectModel(RoomType.name) private readonly roomTypes: Model<RoomType>,
     @InjectModel(FolioLine.name) private readonly folio: Model<FolioLine>,
+    private readonly folioService: FolioService,
     @InjectModel(DayRegisterEntry.name) private readonly entries: Model<DayRegisterEntry>,
     @InjectModel(Booking.name) private readonly bookings: Model<Booking>,
     private readonly docs: CustomerDocumentsService,
@@ -304,10 +306,8 @@ export class CustomersService {
     const settlements = await this.settlementModel.find({ stayId: { $in: stayIds } }).lean();
     const [rooms, money, payments, documents, creditEntries, vehicles] = await Promise.all([
       this.rooms.find({ _id: { $in: stays.map((s) => s.roomId) } }).select('number roomTypeId').setOptions({ withDeleted: true }).lean(),
-      this.folio.aggregate<{ _id: { stayId: Types.ObjectId; paid: boolean }; total: Types.Decimal128 }>([
-        { $match: { stayId: { $in: stayIds }, deletedAt: null } },
-        { $group: { _id: { stayId: '$stayId', paid: { $in: ['$source', ['PAYMENT', 'REFUND']] } }, total: { $sum: '$amount' } } },
-      ]),
+      // The same bill as GET /stays/:id/summary: every charge on the folio, credit apart.
+      this.folioService.stayBills(stayIds),
       this.entries.find({ stayId: { $in: stayIds }, settlementId: null }).sort({ businessDate: -1, time: -1 }).lean(),
       this.docs.list(id, user),
       this.credit.listFor(id),
@@ -316,14 +316,17 @@ export class CustomersService {
     const types = await this.roomTypes.find({ _id: { $in: rooms.map((r) => r.roomTypeId) } }).select('name').lean();
     const roomOf = new Map(rooms.map((r) => [String(r._id), r]));
     const typeOf = new Map(types.map((t) => [String(t._id), t.name]));
-    const sumOf = (stayId: Types.ObjectId, paid: boolean) =>
-      dec(money.find((m) => String(m._id.stayId) === String(stayId) && m._id.paid === paid)?.total);
+    const billOf = (stayId: Types.ObjectId) => money.get(String(stayId))!;
+    // What the customer spent: the bills of their own checked-out stays, worked out the same way.
+    const spent = stays
+      .filter((s) => String(s.customerId) === String(id) && s.status === StayStatus.CHECKED_OUT)
+      .reduce((t, s) => t.plus(billOf(s._id).total), dec(0));
 
     return {
       ...this.card(c, vehicles),
       email: c.email,
       notes: c.notes,
-      totalSpent: c.totalSpent,
+      totalSpent: toD128(spent),
       firstVisitAt: c.firstVisitAt,
       lastVisitAt: c.lastVisitAt,
       createdAt: (c as any).createdAt,
@@ -343,9 +346,7 @@ export class CustomersService {
       documents,
       stays: stays.map((s) => {
         const room = roomOf.get(String(s.roomId));
-        const total = sumOf(s._id, false);
-        // Payment lines are negative and refunds positive on the folio.
-        const paid = sumOf(s._id, true).negated();
+        const bill = billOf(s._id);
         return {
           id: s._id,
           role: String(s.customerId) === String(id) ? 'MAIN' : 'ADDED',
@@ -353,11 +354,17 @@ export class CustomersService {
           roomType: room ? (typeOf.get(String(room.roomTypeId)) ?? null) : null,
           // Stamps as recorded; older stays fall back to the stay's dates and times.
           ...stayStamps(s, (d) => this.dates.nowTime(d)),
+          // Billed nights; bookedNights is the original when the stay was shortened (else null).
           nights: s.nights,
+          bookedNights: s.bookedNights ?? null,
+          invoiceNo: s.invoiceNo ?? null,
           guests: s.guests ?? 1,
-          total: toD128(total),
-          paid: toD128(paid),
-          balance: toD128(total.minus(paid)),
+          total: toD128(bill.total),
+          paid: toD128(bill.paid),
+          // Moved to the customer's credit (udhaar) at check-out; not owed on the stay any more.
+          credit: toD128(bill.credit),
+          balance: toD128(bill.balance),
+          bill: Object.fromEntries((['room', 'food', 'services', 'laundry', 'tax', 'discount', 'total'] as const).map((k) => [k, toD128(bill[k])])),
           status: s.status,
         };
       }),

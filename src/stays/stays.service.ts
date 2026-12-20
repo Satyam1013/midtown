@@ -69,6 +69,10 @@ interface Segment {
 
 type StayGstRef = { _id: Types.ObjectId; gst?: StayGstMode | null };
 
+
+/** Stay invoice numbers: MTH- and at least 6 digits. Its own counter ('invoice' is the manual invoices'). */
+export const INVOICE_PREFIX = 'MTH-';
+const INVOICE_COUNTER = 'stay-invoice-no';
 @Injectable()
 export class StaysService {
   constructor(
@@ -192,6 +196,11 @@ export class StaysService {
       if (stay.customerId) await this.customerModel.updateOne({ _id: stay.customerId, visits: { $gt: 0 } }, { $inc: { visits: -1 } }, { session });
 
       stay.status = StayStatus.CANCELLED;
+      // Its invoice number, if it had one, stays on the deleted stay as cancelled: never reused.
+      if (stay.invoiceNo) {
+        stay.invoiceCancelledAt = now;
+        stay.invoiceCancelledByUserId = userObjectId(user);
+      }
       stay.deletedByUserId = userObjectId(user);
       stay.voidReason = reason?.trim() || null;
       stay.set('deletedAt', now);
@@ -202,7 +211,7 @@ export class StaysService {
         AuditAction.STAY_VOID,
         stay._id,
         userObjectId(user),
-        { roomId: String(stay.roomId), roomNumber: room?.number ?? null, guestName: stay.guestName, checkIn: stay.checkIn, reason: stay.voidReason, voidedEntries: voided, reversals },
+        { roomId: String(stay.roomId), roomNumber: room?.number ?? null, guestName: stay.guestName, checkIn: stay.checkIn, reason: stay.voidReason, voidedEntries: voided, reversals, cancelledInvoiceNo: stay.invoiceNo ?? null },
         session,
         openDate,
       );
@@ -409,25 +418,39 @@ export class StaysService {
           );
         }
 
-        if (dto.checkOut !== undefined && dto.checkOut !== stay.checkOut) {
-          const { checkOut, nights } = this.stayLength(stay.checkIn, dto.checkOut);
-          const tail = this.last(segments);
-          const tailNights = tail.nights + (nights - stay.nights);
-          if (tailNights < 1) {
-            throw badRequest('INVALID_STAY_DATES', 'Check-out is before the nights already moved to another room or rate');
-          }
+        const length = this.newLength(stay, dto);
+        if (length && (length.checkOut !== stay.checkOut || length.nights !== stay.nights)) {
+          const { checkOut, nights } = length;
           const chargesBefore = await this.chargesTotal(stay._id, session);
           const was = { checkOut: stay.checkOut, nights: stay.nights };
-          tail.nights = tailNights;
-          await this.writeSegmentLine(stay, tail, session);
+          // The first shortening keeps what was booked; never overwritten afterwards.
+          if (nights < stay.nights && stay.bookedNights == null) {
+            stay.bookedNights = stay.nights;
+            stay.bookedCheckOutDate = stay.checkOut;
+          }
+          await this.resizeSegments(stay, segments, nights, session);
           stay.checkOut = checkOut;
           stay.nights = nights;
+          stay.rate = this.last(segments).rate;
+          stay.guests = this.last(segments).guests;
+          await this.repriceChangeRecords(stay, session);
+          const chargesAfter = await this.chargesTotal(stay._id, session);
           // Recorded from now on; extensions made before this weren't logged.
           await this.audit.record(
             AuditAction.STAY_EXTENDED,
             stay._id,
             userObjectId(user),
-            { from: was, to: { checkOut, nights }, rate: tail.rate, time: this.dates.nowTime(), balanceEffect: toD128((await this.chargesTotal(stay._id, session)).minus(chargesBefore)) },
+            {
+              from: was,
+              to: { checkOut, nights },
+              earlyCheckout: nights < was.nights,
+              bookedNights: stay.bookedNights ?? null,
+              rate: this.last(segments).rate,
+              totalBefore: toD128(chargesBefore),
+              totalAfter: toD128(chargesAfter),
+              time: this.dates.nowTime(),
+              balanceEffect: toD128(chargesAfter.minus(chargesBefore)),
+            },
             session,
             openDate,
           );
@@ -943,6 +966,8 @@ export class StaysService {
     const fy = this.gst.financialYear(businessDate);
     stay.billNo = StayBillService.format(this.gst.settings.billPrefix, fy, await this.counters.next(`bill:${fy}`, session));
     stay.billDate = businessDate;
+    // Kept if the bill was printed (and numbered) before; otherwise the next one.
+    if (!stay.invoiceNo) stay.invoiceNo = await this.nextInvoiceNo(session);
     await stay.save({ session });
     await this.audit.record(
       AuditAction.CHECKOUT,
@@ -1001,13 +1026,40 @@ export class StaysService {
   }
 
   /** The check-out as the app reads it, also used to answer a retried request. */
+  /**
+   * POST /stays/:id/invoice-number: the stay's invoice number, given now if it has none.
+   * In-house and checked-out stays only. Two devices asking at once get the same number:
+   * the counter and the stay are written in one transaction, so the loser retries and finds it.
+   */
+  async invoiceNumber(id: Types.ObjectId) {
+    return this.tx.run(async ({ session }) => {
+      const stay = await this.stays.findById(id).select('status invoiceNo').session(session);
+      if (!stay) throw notFound('Stay');
+      if (stay.invoiceNo) return { invoiceNo: stay.invoiceNo };
+      if (stay.status !== StayStatus.IN_HOUSE && stay.status !== StayStatus.CHECKED_OUT) {
+        throw conflict('STAY_CANCELLED', 'This stay was cancelled; it gets no invoice number');
+      }
+      const invoiceNo = await this.nextInvoiceNo(session);
+      const set = await this.stays.updateOne({ _id: id, invoiceNo: null }, { $set: { invoiceNo } }, { session });
+      if (set.modifiedCount !== 1) throw conflict('INVOICE_NUMBER_CHANGED', 'The invoice number was just given; try again');
+      return { invoiceNo };
+    });
+  }
+
+  /** MTH-000001, MTH-000002, …: a counter written inside the caller's transaction, so a rollback uses up no number. */
+  private async nextInvoiceNo(session: ClientSession) {
+    return `${INVOICE_PREFIX}${String(await this.counters.next(INVOICE_COUNTER, session)).padStart(6, '0')}`;
+  }
+
   private async checkoutResult(stayId: Types.ObjectId) {
     const settlement = await this.settlements.findOne({ stayId }).lean();
     const ledgerRows = await this.entries.find({ settlementId: settlement?._id ?? null }).sort({ createdAt: 1 }).lean();
     const bill = await this.folio.summary(stayId);
     const room = settlement ? await this.rooms.findById(settlement.roomId).select('number').setOptions({ withDeleted: true }).lean() : null;
+    const stay = await this.present(stayId);
     return {
-      stay: await this.present(stayId),
+      stay,
+      invoiceNo: (stay as { invoiceNo?: string | null }).invoiceNo ?? null,
       settlement: settlement ? settlementRow(settlement, room?.number ?? null) : null,
       entry: ledgerRows[ledgerRows.length - 1] ?? null,
       entries: ledgerRows,
@@ -1171,6 +1223,88 @@ export class StaysService {
     const [created] = await this.folioLines.create([{ stayId: stay._id, source: FolioSource.TARIFF, ...line }], { session });
     seg.folioLineId = created._id;
     return seg;
+  }
+
+  /**
+   * The stay's new length from PATCH /stays/:id: `checkOut` (or `checkOutDate`), else
+   * `billedNights` alone. Nights = check-out − the stay's arrival date (an arrival before
+   * 08:00 already counts from the night before), at least 1. `billedNights` must agree;
+   * with `earlyCheckout` it may not be more than the nights now on the stay.
+   */
+  private newLength(stay: StayDocument, dto: UpdateStayDto): { checkOut: string; nights: number } | null {
+    const target = dto.checkOut ?? dto.checkOutDate;
+    if (target === undefined && dto.billedNights === undefined) return null;
+    let length: { checkOut: string; nights: number };
+    if (target !== undefined) {
+      if (!this.dates.isRealDate(target)) throw badRequest('INVALID_DATE', 'Check-out must be a real date');
+      const span = this.dates.daysBetween(stay.checkIn, target);
+      if (span < 0) throw badRequest('INVALID_STAY_DATES', `Check-out cannot be before the arrival date (${stay.checkIn})`);
+      if (span === 0 && !dto.earlyCheckout && dto.billedNights === undefined) throw badRequest('INVALID_STAY_DATES', 'Check-out must be after check-in');
+      // Leaving on the arrival date still bills one night.
+      length = span >= 1 ? { checkOut: target, nights: span } : { checkOut: this.dates.addDays(stay.checkIn, 1), nights: 1 };
+      if (dto.billedNights !== undefined && dto.billedNights !== length.nights) {
+        throw badRequest(
+          'BILLED_NIGHTS_MISMATCH',
+          `Arrival ${stay.checkIn} to check-out ${target} is ${length.nights} night${length.nights === 1 ? '' : 's'}, not ${dto.billedNights}`,
+        );
+      }
+    } else {
+      length = { checkOut: this.dates.addDays(stay.checkIn, dto.billedNights!), nights: dto.billedNights! };
+    }
+    if (dto.earlyCheckout && length.nights > stay.nights) {
+      throw badRequest('EARLY_CHECKOUT_LONGER', `An early check-out can bill at most the ${stay.nights} night${stay.nights === 1 ? '' : 's'} on the stay, not ${length.nights}`);
+    }
+    return length;
+  }
+
+  /**
+   * Sets the stay to `nights` in all. Longer: the last segment grows. Shorter: nights
+   * come off the end, so each night left keeps the room and rate it was charged at;
+   * segments with no night left (a later room, rate or guest count) lose their charge.
+   */
+  private async resizeSegments(stay: StayGstRef, segments: Segment[], nights: number, session: ClientSession) {
+    const earlier = segments.slice(0, -1).reduce((n, seg) => n + seg.nights, 0);
+    if (nights > earlier) {
+      const tail = this.last(segments);
+      tail.nights = nights - earlier;
+      await this.writeSegmentLine(stay, tail, session);
+      return;
+    }
+    let left = nights;
+    const kept: Segment[] = [];
+    for (const seg of segments) {
+      if (left <= 0) {
+        if (seg.folioLineId) await this.folioLines.updateOne({ _id: seg.folioLineId }, { $set: { deletedAt: new Date() } }, { session });
+        continue;
+      }
+      const n = Math.min(seg.nights, left);
+      if (n !== seg.nights) {
+        seg.nights = n;
+        await this.writeSegmentLine(stay, seg, session);
+      }
+      kept.push(seg);
+      left -= n;
+    }
+    segments.splice(0, segments.length, ...kept);
+  }
+
+  /** Shifts and added guests show (new − old rate) × the nights they actually affect, after the stay's length changes. */
+  private async repriceChangeRecords(stay: StayDocument, session: ClientSession) {
+    for (const s of await this.shifts.find({ stayId: stay._id }).session(session)) {
+      const left = Math.max(0, stay.nights - s.nightsBefore);
+      if (left === s.nightsLeft) continue;
+      s.nightsLeft = left;
+      s.adjustment = toD128(dec(s.toRate).minus(dec(s.fromRate)).times(left));
+      await s.save({ session });
+    }
+    for (const g of await this.stayGuests.find({ stayId: stay._id }).session(session)) {
+      if (!g.businessDate || !g.fromRate || !g.toRate) continue;
+      const left = Math.max(0, stay.nights - this.dates.daysBetween(stay.checkIn, g.businessDate));
+      if (left === g.nightsLeft) continue;
+      g.nightsLeft = left;
+      g.adjustment = toD128(dec(g.toRate).minus(dec(g.fromRate)).times(left));
+      await g.save({ session });
+    }
   }
 
   /** The dates decide when they make sense; otherwise the night count does. */

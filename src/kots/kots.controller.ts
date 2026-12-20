@@ -19,7 +19,8 @@ export class KotsController {
   constructor(private readonly kots: KotsService) {}
 
   /** Newest first, one business day (default: the open day). Non-admins: the open day only. */
-  @OpenDayOnly({ query: ['date'], empty: noPage })
+  // ?stayId= alone: every KOT of that stay, from every day, checked out or not (stay history).
+  @OpenDayOnly({ query: ['date'], empty: noPage, unlessQuery: ['stayId'] })
   @Get('kots')
   list(@Query() q: KotQueryDto) {
     return this.kots.list(q);

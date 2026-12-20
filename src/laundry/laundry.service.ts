@@ -191,17 +191,16 @@ export class LaundryService {
   }
 
   /**
-   * Newest first. ADMIN: any day (`date`), or all. Others: the open day plus every
-   * order still open, so earlier days' unfinished orders stay in view.
+   * Newest first. With ?stayId=: every order of that stay, from any day, in house or
+   * checked out (room screen, checkout bill, stay history). Otherwise ADMIN: any day
+   * (`date`), or all; others: the open day plus every order still open.
    */
   async list(q: LaundryQueryDto, user: Principal) {
     const { page, limit, skip } = pageOf(q);
     const filter: Record<string, unknown> = {};
     if (q.status) filter.status = q.status;
     if (q.stayId) filter.stayId = new Types.ObjectId(q.stayId);
-    // ?stayId= of a stay still in house: every order of it, from any day (room screen, checkout bill).
-    const inHouseStay = q.stayId ? await this.stays.exists({ _id: q.stayId, status: StayStatus.IN_HOUSE }) : null;
-    if (inHouseStay) {
+    if (q.stayId) {
       // No date filter.
     } else if (user.role === Role.ADMIN) {
       if (q.date) filter.businessDate = q.date;

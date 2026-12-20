@@ -24,19 +24,21 @@ const day = (n: number) => {
 let seq = 0;
 // Each booking holds a room of its own, away from the rooms the tests check into.
 const roomFor = async (n: number) => String(((await ctx.model('Room').find().sort({ number: 1 }).lean()) as any[])[n + 4]._id);
+// Past arrival dates can't be booked through the API any more: such bookings are backdated in the database.
 const book = async (arrival: number, status?: string) => {
   const b = (await ctx.api().post(`${V1}/bookings`).set(staff())
-    .send({ source: 'Agoda', ref: `AG-${++seq}`, guestName: `Guest ${seq}`, phone: `98770000${String(seq).padStart(2, '0')}`, roomId: await roomFor(seq), pax: 1, arrivalDate: day(arrival), departureDate: day(arrival + 2), amount: '2000.00' })
+    .send({ source: 'Agoda', ref: `AG-${++seq}`, guestName: `Guest ${seq}`, phone: `98770000${String(seq).padStart(2, '0')}`, roomId: await roomFor(seq), pax: 1, arrivalDate: day(arrival < 0 ? 10 : arrival), departureDate: day((arrival < 0 ? 10 : arrival) + 2), amount: '2000.00' })
     .expect(201)).body.data;
-  if (status) await ctx.api().patch(`${V1}/bookings/${b.id}`).set(mgr()).send({ status }).expect(200);
+  if (arrival < 0) await ctx.model('Booking').updateOne({ _id: b.id }, { $set: { arrivalDate: day(arrival), departureDate: day(arrival + 2), ...(status ? { status } : {}) } });
+  else if (status) await ctx.api().patch(`${V1}/bookings/${b.id}`).set(mgr()).send({ status }).expect(200);
   return b.id as string;
 };
 const statusOf = async (id: string) => ((await ctx.model('Booking').findById(id).lean()) as any).status;
 
-describe('NO_SHOW', () => {
+describe('EXPIRED (formerly NO_SHOW)', () => {
   const ids: Record<string, string> = {};
 
-  it('closing the day marks only past, unchecked CONFIRMED / ARRIVING bookings, each audited', async () => {
+  it('closing the day expires only past, unchecked CONFIRMED / ARRIVING bookings, each audited', async () => {
     ids.today = await book(0);
     ids.past = await book(-1, 'ARRIVING');
     ids.future = await book(1);
@@ -48,18 +50,20 @@ describe('NO_SHOW', () => {
 
     await ctx.api().post(`${V1}/business-day/close`).set(admin()).send({ businessDate: ctx.today, countedCash: '0', note: 'test', time: '23:00' }).expect(200);
 
-    expect(await statusOf(ids.today)).toBe('NO_SHOW');
-    expect(await statusOf(ids.past)).toBe('NO_SHOW');
+    expect(await statusOf(ids.today)).toBe('EXPIRED');
+    expect(await statusOf(ids.past)).toBe('EXPIRED');
     expect(await statusOf(ids.future)).toBe('CONFIRMED');
     expect(await statusOf(ids.cancelled)).toBe('CANCELLED');
     expect(await statusOf(ids.checkedIn)).toBe('CHECKED_IN');
     expect(await statusOf(ids.requested)).toBe('REQUESTED');
     const logs = (await ctx.model('AuditLog').find({ action: 'BOOKING_NO_SHOW' }).lean()) as any[];
-    expect(logs.map((l) => l.details.bookingId).sort()).toEqual([ids.today, ids.past].sort());
-    expect(logs.find((l) => l.details.bookingId === ids.past).details).toMatchObject({ from: 'ARRIVING', to: 'NO_SHOW' });
+    // The past booking already expired when bookings were next read or edited (no user, so no audit); today's at the close.
+    expect(logs.map((l) => l.details.bookingId)).toEqual([ids.today]);
+    expect(logs[0].details).toMatchObject({ from: 'CONFIRMED', to: 'EXPIRED' });
+    expect(((await ctx.model('Booking').findById(ids.past).lean()) as any).expiredOn).toBe(ctx.today);
   });
 
-  it('a NO_SHOW guest who turns up late can still be checked in against the booking', async () => {
+  it('an EXPIRED guest who turns up late can still be checked in against the booking', async () => {
     const last = (await ctx.api().get(`${V1}/business-day/current`).set(admin()).expect(200)).body.data.lastClosingBalance;
     await ctx.api().post(`${V1}/business-day/start`).set(admin()).send({ businessDate: day(1), openingBalance: String(last), time: '08:00' }).expect(200);
     const stay = (await ctx.api().post(`${V1}/stays`).set(staff())
@@ -68,22 +72,23 @@ describe('NO_SHOW', () => {
     expect(stay.bookingId).toBe(ids.today);
   });
 
-  it('PATCH: NO_SHOW can be set, and revived to CONFIRMED / ARRIVING with a new arrival date', async () => {
+  it('PATCH: EXPIRED (or NO_SHOW) can be set, and revived to CONFIRMED / ARRIVING with a new arrival date', async () => {
     expect((await ctx.api().patch(`${V1}/bookings/${ids.past}`).set(mgr()).send({ status: 'CONFIRMED' }).expect(400)).body.code).toBe('ARRIVAL_REQUIRED');
     const revived = (await ctx.api().patch(`${V1}/bookings/${ids.past}`).set(mgr()).send({ status: 'ARRIVING', arrivalDate: day(2), departureDate: day(4) }).expect(200)).body.data;
     expect(revived).toMatchObject({ status: 'ARRIVING', arrivalDate: day(2) });
-    await ctx.api().patch(`${V1}/bookings/${ids.future}`).set(mgr()).send({ status: 'NO_SHOW' }).expect(200);
+    expect((await ctx.api().patch(`${V1}/bookings/${ids.future}`).set(mgr()).send({ status: 'NO_SHOW' }).expect(200)).body.data.status).toBe('EXPIRED');
     await ctx.api().patch(`${V1}/bookings/${ids.future}`).set(mgr()).send({ status: 'CANCELLED' }).expect(200);
   });
 
-  it('GET /bookings: status, excludeStatus and arrival range filters; soonest arrival first', async () => {
+  it('GET /bookings: status, excludeStatus and arrival range filters', async () => {
     const list = async (q: object) => (await ctx.api().get(`${V1}/bookings`).query(q).set(staff()).expect(200)).body.data;
-    const all = await list({});
-    const arrivals = all.map((b: any) => b.arrivalDate);
-    expect(arrivals).toEqual([...arrivals].sort());
     expect((await list({ excludeStatus: 'CHECKED_IN' })).some((b: any) => b.status === 'CHECKED_IN')).toBe(false);
     expect((await list({ excludeStatus: 'CHECKED_IN,CANCELLED' })).every((b: any) => !['CHECKED_IN', 'CANCELLED'].includes(b.status))).toBe(true);
-    expect((await list({ status: 'NO_SHOW' })).every((b: any) => b.status === 'NO_SHOW')).toBe(true);
+    const lapsed = await book(-3);
+    const expired = await list({ status: 'NO_SHOW' });
+    expect(expired.map((b: any) => b.id)).toContain(lapsed);
+    expect(expired.length).toBeGreaterThan(0);
+    expect(expired.every((b: any) => b.status === 'EXPIRED')).toBe(true);
     expect((await list({ status: 'ARRIVING,CONFIRMED' })).map((b: any) => b.id)).toContain(ids.past);
     const ranged = await list({ from: day(0), to: day(1) });
     expect(ranged.length).toBeGreaterThan(0);

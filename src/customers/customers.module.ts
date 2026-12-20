@@ -1,3 +1,4 @@
+import { FolioModule } from '../folio/folio.module';
 import { Global, Module } from '@nestjs/common';
 import { DaybookModule } from '../daybook/daybook.module';
 import { EntriesModule } from '../entries/entries.module';
@@ -8,7 +9,7 @@ import { CustomersService } from './customers.service';
 
 @Global()
 @Module({
-  imports: [DaybookModule, EntriesModule],
+  imports: [DaybookModule, EntriesModule, FolioModule],
   controllers: [CustomersController, CustomerFilesController],
   providers: [CustomersService, CustomerDocumentsService, CustomerCreditService],
   exports: [CustomersService, CustomerCreditService],

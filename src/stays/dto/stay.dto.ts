@@ -275,6 +275,21 @@ export class UpdateStayDto {
   @ApiPropertyOptional({ type: [CheckoutAdjustmentDto] })
   @IsOptional() @IsArray() @ArrayMaxSize(10) @ValidateNested({ each: true }) @Type(() => CheckoutAdjustmentDto)
   adjustments?: CheckoutAdjustmentDto[];
+
+  /** The day the guest leaves; the same as checkOut (used when checkOut is absent). */
+  @ApiPropertyOptional({ type: String })
+  @IsOptional() @IsCalendarDate()
+  checkOutDate?: string;
+
+  /** "Bill N nights only": the stay is being shortened before check-out; billedNights may not be more than now. */
+  @ApiPropertyOptional({ type: Boolean })
+  @IsOptional() @IsBoolean()
+  earlyCheckout?: boolean;
+
+  /** The nights the app expects to bill; checked against check-out − arrival (400 if different). */
+  @ApiPropertyOptional({ type: Number })
+  @IsOptional() @IsInt() @Min(1) @Max(365)
+  billedNights?: number;
 }
 
 export class CheckOutDto {

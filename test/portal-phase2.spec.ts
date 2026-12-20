@@ -32,7 +32,11 @@ describe('Stay summary', () => {
   it('a fresh stay has three empty-or-filled arrays; unknown stay is 404', async () => {
     const stay = await checkIn('101');
     const s = await summary(stay.id);
-    expect(s).toEqual({ guests: [expect.objectContaining({ name: 'Guest 101', isPrimary: true, removedAt: null })], payments: [], changes: [] });
+    expect(s).toEqual({
+      nights: stay.nights, bookedNights: null, invoiceNo: null, checkOutDate: stay.checkOut, total: expect.any(String),
+      guests: [expect.objectContaining({ name: 'Guest 101', isPrimary: true, removedAt: null })], payments: [], changes: [],
+      foodOrders: [], laundryOrders: [], serviceRequests: [], bill: expect.objectContaining({ total: expect.any(String) }),
+    });
     await ctx.api().get(`${V1}/stays/64b000000000000000000000/summary`).set(mgr()).expect(404);
   });
 

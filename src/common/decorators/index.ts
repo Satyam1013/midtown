@@ -29,6 +29,11 @@ export interface OpenDayRule {
   body?: 'businessDate';
   /** What a read answers when no day is open. Without it the route gets 403. */
   empty?: () => unknown;
+  /**
+   * With any of these query fields (e.g. stayId: one stay's records, every day of it)
+   * and no date asked, the date is not forced to the open day. An explicit date still is.
+   */
+  unlessQuery?: string[];
 }
 export const OpenDayOnly = (rule: OpenDayRule) => SetMetadata(OPEN_DAY_ONLY, rule);
 

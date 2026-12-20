@@ -8,3 +8,6 @@ coverage/
 
 # GST data reports (guest names): never commit
 gst-report-*.csv
+early-checkout-report.csv
+booking-report.csv
+stay-bills-report.csv

@@ -1070,3 +1070,190 @@ A check-in stamped before **08:00** counts from the previous night. For example,
 - **Night count instead of dates.** If the app sends `nights` without a `checkOut`, the early night is one of them.
 - **Setting.** The cutoff is the server setting `EARLY_CHECK_IN_BEFORE` (default `08:00`; `00:00` turns it off).
 - **Scope.** Only check-in uses this rule. Editing the stamps later with `PATCH /stays/:id` doesn't move nights, as before.
+
+## Early check-out (phase 5)
+
+### Shorten a stay: `PATCH /stays/:id`
+
+```json
+{ "checkInDate": "2026-12-10", "checkInTime": "12:00", "checkOutDate": "2026-12-12", "checkOutTime": "11:00",
+  "checkOut": "2026-12-12", "earlyCheckout": true, "billedNights": 2 }
+```
+
+- **New fields:**
+  - `earlyCheckout` (boolean);
+  - `billedNights` (integer, 1 or more);
+  - `checkOutDate` (the same as `checkOut`, and used when `checkOut` is absent).
+- **Nights.** The server works them out as check-out − the stay's arrival date, at least 1. The arrival date is already the previous date for an arrival before 08:00.
+- **Errors.**
+  - A `billedNights` that doesn't match returns `400 BILLED_NIGHTS_MISMATCH`, for example "Arrival 2026-12-10 to check-out 2026-12-12 is 2 nights, not 3".
+  - With `earlyCheckout`, more nights than the stay has now returns `400 EARLY_CHECKOUT_LONGER`.
+- **What gets saved.**
+  - The first shortening saves `bookedNights` and `bookedCheckOutDate`. They are never overwritten afterwards.
+  - `nights` and `checkOut` become the new values. The guest stays checked in until `POST /stays/:id/checkout`.
+- **Re-pricing**, in the same transaction:
+  - Nights come off the end of the stay. Every night left keeps the room, rate and guest count it was charged at.
+  - A later room shift or added guest with no night left loses its charge. Each shift's and added guest's `adjustment` and `nightsLeft` now count only billed nights.
+  - GST at the saved rates follows the new room charge.
+  - Food, laundry and request charges, payments and day book entries are not touched.
+- **Balance.** It can go **negative** (a refund is due) and is never clamped to 0.
+- **Audit and availability.** The change is audited with who, old and new nights, and old and new total. The room's later dates are free for bookings at once.
+
+### Refund, then check-out
+
+- **Refund.** Send `PATCH /stays/:id` with `{ "payment": { "kind": "REFUND", "amount": "1000.00", "mode": "CASH", "time": "10:50" } }`. It posts a debit on the open business day and brings the balance back to 0.
+- **Check-out.** `POST /stays/:id/checkout` bills the shortened nights and total as they are. It stores the actual `checkOutDate` and `checkOutTime` from the request.
+- **No PATCH sent.** All booked nights stay billed, even when `checkOutDate` is earlier. Check-out never lowers the charge by itself.
+
+### History
+
+`bookedNights` is the original number of nights, and is `null` when the stay was never shortened. It appears in:
+
+- `GET /rooms`: `currentStay.bookedNights` (and `bookedCheckOutDate`);
+- `GET /stays/:id` and every stay view;
+- `GET /customers/:id` → `stays[]`, where `nights` is billed, `total` is final and `checkOutDate` is actual;
+- `GET /stays/:id/summary`, which now also returns `nights`, `bookedNights`, `checkOutDate` and `total`.
+
+In the summary, a shortening shows in `changes` with `kind: "EARLY_CHECKOUT"`.
+
+Reports already use `nights`, `checkOut` and the folio, so they follow the billed nights.
+
+### Migration
+
+`npm run migrate:early-checkout`:
+
+- sets `bookedNights` and `bookedCheckOutDate` to `null` on older stays;
+- writes `early-checkout-report.csv`, listing checked-out stays that left before their billed nights were over. Those stays are not changed.
+
+## Invoice numbers (phase 6)
+
+Every checked-out stay gets `invoiceNo`: `MTH-000001`, `MTH-000002`, and so on. The server makes the string.
+
+- **Rules.**
+  - One number per stay, never changed and never given to another stay.
+  - The numbers run without gaps, even when two devices ask at the same moment.
+  - A failed check-out uses up no number.
+- **`POST /stays/:id/invoice-number`** (no body; desk roles, like check-out) → `{ "invoiceNo": "MTH-000001" }`.
+  - Call it when staff press print. The first call gives the next number, and later calls return the same one.
+  - It works for in-house and checked-out stays.
+  - An unknown or deleted stay returns `404`.
+- **`POST /stays/:id/checkout`**: gives a number in the same transaction if the stay has none, and keeps the printed one otherwise. The response has `invoiceNo` at the top level and on `stay`.
+- **Where it is returned** (`null` until a number is given):
+  - `GET /rooms` → `currentStay.invoiceNo`;
+  - every stay view;
+  - `GET /stays/:id/bill`;
+  - `GET /customers/:id` → `stays[].invoiceNo`;
+  - `GET /stays/:id/summary`.
+
+  `/customers/lookup` returns no stay history, so it has no number.
+- **Deleted stays.** `DELETE /stays/:id` keeps the stay's number on the deleted record, with `invoiceCancelledAt` and `invoiceCancelledByUserId`, and in the audit log (`cancelledInvoiceNo`). The number is never reused.
+- **The older `billNo`** (`MTH/2026-27/00123`) is still given at check-out, as before.
+- **Migration.** `npm run migrate:invoice-numbers` adds the empty fields and the unique index, and prints the next number. Past check-outs are not numbered.
+
+## Bookings: complete, sorted, with a correct status (phase 7)
+
+### Why lists looked wrong
+
+- **Rows missing.** `GET /bookings` returned only 200 rows by default (`limit` 200), so older bookings dropped off once there were more than 200.
+- **Order.** Bookings were sorted by arrival date only, oldest first, so past and cancelled bookings came before upcoming ones.
+- **Statuses.** A booking that never arrived became `NO_SHOW` only when its business day was closed. If days weren't closed, past bookings stayed `CONFIRMED` and kept holding their room.
+
+### Statuses
+
+- **`EXPIRED`** replaces `NO_SHOW`. A `CONFIRMED` or `ARRIVING` booking that wasn't checked in expires once its `arrivalDate` is before the business date (the open day, else today in IST). It is not expired on the arrival date itself.
+  - Expiry happens on every `GET /bookings` and `PATCH /bookings/:id`, and when a business day starts or closes, so missed days catch up.
+  - `expiredOn` is the business date it expired on.
+  - `NO_SHOW` is still accepted wherever a status is sent (filters, `PATCH`), and means `EXPIRED`.
+  - The guest app still shows `NO_SHOW`.
+- **Rooms.** An expired booking holds no room, even before it is marked expired.
+- **Revival.** Changing an expired booking's `arrivalDate` to today or later sets it back to `ARRIVING` (and holds its room again).
+- **Check-in.** `POST /stays` with `bookingId` sets the booking to `CHECKED_IN`, as before. Checked-in, checked-out and cancelled bookings never expire.
+
+### `GET /bookings`
+
+- **Everything by default.** With no parameters, every booking comes back. Paging happens only when `page` or `limit` is sent.
+- **Order:**
+  - first upcoming ones (`REQUESTED`, `CONFIRMED` or `ARRIVING` with arrival today or later), soonest arrival first;
+  - then the rest (expired, cancelled, checked in or out), latest arrival first;
+  - ties by `guestName`.
+- **`?view=`:**
+  - `upcoming`: includes today; excludes checked-in, cancelled and expired bookings;
+  - `expired`;
+  - `cancelled`.
+- **Filters.** `status`, `excludeStatus`, `date`, `from` and `to` still work.
+- **Rows.** Each row has `id`, `source`, `ref`, `guestName`, `phone`, `roomId`, `roomNumber`, `roomTypeId`, `rooms`, `pax`, `arrivalDate`, `departureDate` (plain `YYYY-MM-DD`), `amount`, `payment`, `note`, `status` and `expiredOn`.
+
+### Validation (`POST` and `PATCH /bookings`)
+
+- **New bookings.** An arrival date before the business date returns `400 ARRIVAL_IN_PAST`, "The arrival date cannot be in the past".
+- **Edits.** On `PATCH`, the same error applies only if `arrivalDate` is changed. An unchanged past date is accepted, so an expired booking can still be edited or cancelled.
+- **Dates.** `departureDate` must be after `arrivalDate` (`400 INVALID_DATES`).
+
+### Migration
+
+- **`npm run migrate:bookings`** is a report only:
+  - counts by status;
+  - rows the old 200 limit left out;
+  - bad or reversed dates;
+  - duplicates;
+  - statuses that don't match the stays (for example, `CHECKED_IN` with no stay, or not checked in although a stay was);
+  - unconfirmed guest-app requests whose date has passed.
+
+  It writes `booking-report.csv` and never deletes anything.
+- **`-- --apply`** marks `EXPIRED` now what the server would otherwise mark on the next read.
+
+## Bills in customer stay history (phase 8)
+
+### What caused the gap
+
+- **Total too low after credit.** `GET /customers/:id` counted the "Moved to customer credit" line (negative) as a charge. A stay checked out on credit therefore showed a total lowered by the credit amount.
+- **Older days' food missing.** `GET /kots?stayId=` for a stay no longer in house returned only the open day's KOTs to non-admins, so earlier days' food was missing.
+- **Laundry hidden.** `GET /laundry/orders?stayId=` returned no orders of a checked-out stay to non-admins.
+
+Room-billed food, charged services and delivered room laundry were always on the folio (the stay bill) exactly once.
+
+### `GET /stays/:id/summary`: new fields (in-house and checked-out stays, every day)
+
+- **`foodOrders`:** rows as in `GET /kots`. Cancelled and pay-now orders are listed too, but are not in `bill.food`.
+- **`laundryOrders`:** rows as in `GET /laundry/orders`.
+- **`serviceRequests`:** rows as in `GET /service-requests`. These rows now also have:
+  - `price`: what the request was charged, `null` until charged;
+  - `billTo`: `ROOM` or `PAY_NOW`;
+  - `stayStatus`.
+- **`bill`:** `{ room, food, services, laundry, tax, discount, total }`, as `"0.00"` strings, built from the folio:
+  - `food`: room-billed KOTs not cancelled;
+  - `services`: charged services on the room;
+  - `laundry`: delivered room laundry orders. A laundry request billed as a laundry order is counted once, as laundry.
+  - `tax`: GST at the saved rates;
+  - `discount`: adjustments that lower the bill. A half day adds to `room`.
+  - `total` = room + food + services + laundry + tax − discount. It is the same as `total` in the customer history.
+
+### `GET /customers/:id` → `stays[]`
+
+- **Same calculation:** `total`, `paid` and `balance` now use the same calculation as the summary.
+- **New fields:**
+  - `credit`: the amount moved to the customer's credit at check-out;
+  - `bill`: the parts, as in the summary.
+- **Balance** = total − paid − credit.
+- **`totalSpent`** is the sum of the bills of the customer's checked-out stays.
+
+`/customers/lookup` returns no stay history, so it is unchanged.
+
+### Lists
+
+- `GET /kots?stayId=` (without `date`) returns every KOT of the stay, from every day, for any role.
+- `GET /laundry/orders?stayId=` returns every order of the stay, in house or checked out.
+
+### Old data
+
+`npm run migrate:stay-bills` is a report only. It writes `stay-bills-report.csv`, listing:
+
+- stays whose history total was low because of credit;
+- bills that differ from the check-out total;
+- balances left after check-out;
+- room-service KOTs saved with only a room label and no stay;
+- delivered room laundry with no folio line;
+- cancelled KOTs still billed;
+- customers whose stored `totalSpent` differs.
+
+Each row has the difference and a proposed fix. Nothing is changed.

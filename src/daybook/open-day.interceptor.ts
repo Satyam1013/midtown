@@ -31,6 +31,7 @@ export class OpenDayInterceptor implements NestInterceptor {
     if (rule.query) {
       const query: Record<string, unknown> = { ...req.query };
       const asked = rule.query.map((f) => query[f]).filter((v) => v !== undefined && v !== '');
+      if (!asked.length && rule.unlessQuery?.some((f) => query[f] !== undefined && query[f] !== '')) return next.handle();
       if (!open) {
         if (rule.empty) return of(rule.empty());
         throw pastDateRestricted();

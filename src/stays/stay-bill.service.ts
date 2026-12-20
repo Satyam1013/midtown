@@ -139,6 +139,7 @@ export class StayBillService {
     const grand = sumBreakups(sections.map((x) => ({ taxable: dec(x.taxable), cgst: dec(x.cgst), sgst: dec(x.sgst), total: dec(x.total) })));
     return {
       billNo: stay.billNo,
+      invoiceNo: stay.invoiceNo ?? null,
       billDate: stay.billDate,
       provisional: !stay.billNo,
       hotel: { name: s.hotelName, gstin: s.gstin || null },

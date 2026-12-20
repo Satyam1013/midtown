@@ -37,6 +37,8 @@ const APP_STATUS: Record<BookingStatus, string> = {
   [BookingStatus.CHECKED_OUT]: 'CHECKED_OUT',
   [BookingStatus.CANCELLED]: 'CANCELLED',
   [BookingStatus.NO_SHOW]: 'NO_SHOW',
+  // The guest app keeps its older name.
+  [BookingStatus.EXPIRED]: 'NO_SHOW',
 };
 const stayStatus = (s: StayStatus) => (s === StayStatus.IN_HOUSE ? 'CHECKED_IN' : 'CHECKED_OUT');
 
