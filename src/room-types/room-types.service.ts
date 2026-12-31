@@ -97,7 +97,7 @@ export class RoomTypesService {
         $group: {
           _id: '$roomTypeId',
           sellable: { $sum: 1 },
-          free: { $sum: { $cond: [{ $in: ['$status', [RoomStatus.VACANT, RoomStatus.DIRTY]] }, 1, 0] } },
+          free: { $sum: { $cond: [{ $in: ['$status', [RoomStatus.VACANT, RoomStatus.DIRTY, RoomStatus.PREBOOKED]] }, 1, 0] } },
         },
       },
     ]);

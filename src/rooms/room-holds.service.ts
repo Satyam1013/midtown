@@ -10,7 +10,7 @@ import { EventsService } from '../notifications/events.service';
 import { Stay, StayStatus } from '../stays/schemas/stay.schema';
 import { Room, RoomStatus } from './schemas/room.schema';
 
-/** Bookings that hold their room, from their arrival date (not before the business date). REQUESTED, CANCELLED, EXPIRED and checked-in ones don't. */
+/** Bookings still to arrive: their noted room is shown on the room board (as information only). */
 export const HOLDING = [BookingStatus.CONFIRMED, BookingStatus.ARRIVING];
 
 /** Not yet arrived: these expire once their arrival date is before the business date. */
@@ -30,10 +30,10 @@ export interface HoldRequest {
 }
 
 /**
- * A booking holds one room for [arrivalDate, departureDate): a departure on a
- * day is free for an arrival on the same day. On the hold's arrival day the
- * room shows PREBOOKED (only from VACANT; an occupied room stays OCCUPIED until
- * it is cleaned), and only the booked guest can be checked into it.
+ * A booking's room is only a note: it never locks the room, never sets PREBOOKED,
+ * and does not stop another booking or a check-in. Staff give the real room at
+ * check-in. This service checks a noted room, clears old PREBOOKED statuses,
+ * lists free rooms and expires bookings that were never checked in.
  */
 @Injectable()
 export class RoomHoldsService {
@@ -53,11 +53,13 @@ export class RoomHoldsService {
   }
 
   /**
-   * Every rule for holding a room, inside the caller's transaction. Writes to the
-   * room first, so two bookings racing for the same room conflict and retry.
+   * Checks a room named on a booking. The room is only a note ("tentatively this
+   * room"): it never locks the room, so two bookings may name the same room and dates,
+   * and anyone can be checked into it. Checks only the room itself: it exists, suits
+   * the booking, is not out of order or under maintenance, and has no guest in house then.
    */
   async assertBookable(req: HoldRequest, session: ClientSession) {
-    const room = await this.rooms.findOneAndUpdate({ _id: req.roomId }, { $inc: { holdRev: 1 } }, { new: true, session });
+    const room = await this.rooms.findById(req.roomId).session(session);
     if (!room) throw notFound('Room');
     const label = `Room ${room.number}`;
     if (req.roomTypeId && String(room.roomTypeId) !== String(req.roomTypeId)) throw notAvailable(`${label} is not of the chosen room type`);
@@ -66,74 +68,35 @@ export class RoomHoldsService {
     if (room.status === RoomStatus.MAINTENANCE && (!room.maintenanceUntil || room.maintenanceUntil > req.arrivalDate)) {
       throw notAvailable(`${label} is under maintenance${room.maintenanceUntil ? ` until ${room.maintenanceUntil}` : ''}`);
     }
+    // A guest in house is a real stay, not a note: the room can be named only from their check-out date.
     const stay = await this.stays
       .findOne({ roomId: room._id, status: StayStatus.IN_HOUSE, checkOut: { $gt: req.arrivalDate } })
       .select('checkOut')
       .session(session)
       .lean();
     if (stay) throw notAvailable(`${label} is occupied until ${stay.checkOut}`);
-    await this.assertNoClash(room._id, room.number, req.arrivalDate, req.departureDate, req.exceptBookingId ?? null, session);
     return room;
   }
 
-  /** No other holding booking of this room overlaps [from, to). Also used by check-in and room shifts. */
-  async assertNoClash(roomId: Types.ObjectId | string, roomNumber: string, from: string, to: string, exceptBookingId: Types.ObjectId | string | null, session: ClientSession) {
-    const today = await this.today(session);
-    const clash = await this.bookings
-      .findOne({
-        roomId,
-        status: { $in: HOLDING },
-        // A booking whose arrival date has passed is expired (even before it is marked so).
-        arrivalDate: { $lt: to, $gte: today },
-        departureDate: { $gt: from },
-        ...(exceptBookingId ? { _id: { $ne: exceptBookingId } } : {}),
-      })
-      .select('guestName arrivalDate departureDate')
-      .session(session)
-      .lean();
-    if (clash) {
-      throw notAvailable(`Room ${roomNumber} is booked for ${clash.guestName} from ${clash.arrivalDate} to ${clash.departureDate}`);
-    }
-  }
-
   /**
-   * Brings rooms' PREBOOKED status in line with their holds for today: VACANT →
-   * PREBOOKED when a booking arriving by today holds it, PREBOOKED → VACANT when
-   * none does. Other statuses are left alone.
+   * Bookings no longer set a room's status. Any of these rooms still PREBOOKED from
+   * before goes back to VACANT. Other statuses are left alone.
    */
   async sync(roomIds: (Types.ObjectId | string | null | undefined)[], session: ClientSession | null, afterCommit?: (fn: () => void) => void) {
     const ids = [...new Set(roomIds.filter(Boolean).map(String))];
     if (!ids.length) return;
-    const today = await this.today(session);
-    const held = new Set(
-      (
-        await this.bookings
-          .find({ roomId: { $in: ids }, status: { $in: HOLDING }, arrivalDate: today, departureDate: { $gt: today } })
-          .select('roomId')
-          .session(session)
-          .lean()
-      ).map((b) => String(b.roomId)),
-    );
-    const changed: { id: string; status: RoomStatus }[] = [];
-    for (const id of ids) {
-      const to = held.has(id) ? RoomStatus.PREBOOKED : RoomStatus.VACANT;
-      const from = held.has(id) ? RoomStatus.VACANT : RoomStatus.PREBOOKED;
-      const res = await this.rooms.updateOne({ _id: id, status: from }, { $set: { status: to } }, { session: session ?? undefined });
-      if (res.modifiedCount) changed.push({ id, status: to });
-    }
-    const announce = () => changed.forEach((c) => this.events.toHotel('room.status.changed', { roomId: c.id, status: c.status }));
+    const changed = (await this.rooms.find({ _id: { $in: ids }, status: RoomStatus.PREBOOKED }).select('_id').session(session).lean()).map((r) => String(r._id));
+    if (!changed.length) return;
+    await this.rooms.updateMany({ _id: { $in: changed }, status: RoomStatus.PREBOOKED }, { $set: { status: RoomStatus.VACANT } }, { session: session ?? undefined });
+    const announce = () => changed.forEach((id) => this.events.toHotel('room.status.changed', { roomId: id, status: RoomStatus.VACANT }));
     if (afterCommit) afterCommit(announce);
     else announce();
   }
 
-  /** Every room that is PREBOOKED or held today: run when a business day starts or closes. */
+  /** Resets every room still PREBOOKED to VACANT: run when a business day starts or closes. */
   async syncAll(session: ClientSession | null, afterCommit?: (fn: () => void) => void) {
-    const today = await this.today(session);
-    const [prebooked, held] = await Promise.all([
-      this.rooms.find({ status: RoomStatus.PREBOOKED }).select('_id').session(session).lean(),
-      this.bookings.find({ roomId: { $ne: null }, status: { $in: HOLDING }, arrivalDate: today, departureDate: { $gt: today } }).select('roomId').session(session).lean(),
-    ]);
-    await this.sync([...prebooked.map((r) => r._id), ...held.map((b) => b.roomId)], session, afterCommit);
+    const prebooked = await this.rooms.find({ status: RoomStatus.PREBOOKED }).select('_id').session(session).lean();
+    await this.sync(prebooked.map((r) => r._id), session, afterCommit);
   }
 
   /**
@@ -164,7 +127,6 @@ export class RoomHoldsService {
       if (res.modifiedCount && b.status !== BookingStatus.NO_SHOW) expired.push(String(b._id));
     }
     if (expired.length) {
-      await this.sync(due.map((b) => b.roomId), session, afterCommit);
       const announce = () => expired.forEach((id) => this.events.toHotel('booking.updated', { id, status: BookingStatus.EXPIRED }));
       if (afterCommit) afterCommit(announce);
       else announce();
@@ -188,23 +150,19 @@ export class RoomHoldsService {
     return next;
   }
 
-  /** Rooms that could take a booking for [from, to): the same rules as assertBookable. */
+  /** Rooms free for [from, to): no guest in house over those nights. Bookings naming a room do not count. */
   async available(q: { from: string; to: string; roomTypeId?: string; guests?: number }) {
-    const today = await this.today();
     const rooms = await this.rooms
       .find({ ...(q.roomTypeId ? { roomTypeId: q.roomTypeId } : {}), status: { $ne: RoomStatus.OOO } })
       .sort({ floor: 1, number: 1 })
       .lean();
-    const [stays, clashes] = await Promise.all([
-      this.stays.find({ roomId: { $in: rooms.map((r) => r._id) }, status: StayStatus.IN_HOUSE, checkOut: { $gt: q.from } }).select('roomId').lean(),
-      this.bookings.find({ roomId: { $in: rooms.map((r) => r._id) }, status: { $in: HOLDING }, arrivalDate: { $lt: q.to, $gte: today }, departureDate: { $gt: q.from } }).select('roomId').lean(),
-    ]);
-    const busy = new Set([...stays.map((s) => String(s.roomId)), ...clashes.map((b) => String(b.roomId))]);
+    const stays = await this.stays.find({ roomId: { $in: rooms.map((r) => r._id) }, status: StayStatus.IN_HOUSE, checkOut: { $gt: q.from } }).select('roomId').lean();
+    const busy = new Set(stays.map((s) => String(s.roomId)));
     return rooms
       .filter((r) => !busy.has(String(r._id)))
       .filter((r) => roomCapacity(r) >= (q.guests ?? 1))
       .filter((r) => r.status !== RoomStatus.MAINTENANCE || (r.maintenanceUntil && r.maintenanceUntil <= q.from))
-      .map((r) => ({ id: r._id, number: r.number, floor: r.floor, roomTypeId: r.roomTypeId, category: r.category, status: r.status, sleeps: roomCapacity(r) }));
+      .map((r) => ({ id: r._id, number: r.number, floor: r.floor, roomTypeId: r.roomTypeId, category: r.category, status: r.status === RoomStatus.PREBOOKED ? RoomStatus.VACANT : r.status, sleeps: roomCapacity(r) }));
   }
 }
 

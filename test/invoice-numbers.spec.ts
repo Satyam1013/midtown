@@ -7,7 +7,7 @@ const rooms: Record<string, string> = {};
 
 beforeAll(async () => {
   ctx = await bootApp();
-  for (const n of ['951', '952', '953', '954', '955', '956', '957', '958', '959', '960', '961', '962']) {
+  for (const n of ['951', '952', '953', '954', '955', '956', '957', '958', '959', '960', '961', '962', '963']) {
     rooms[n] = (await ctx.api().post(`${V1}/rooms`).set(bearer(ctx.token.ADMIN))
       .send({ number: n, floor: 9, category: 'AC', roomType: 'AC Standard', singleRate: '1000.00', doubleRate: '1300.00' }).expect(201)).body.data.id;
   }
@@ -97,6 +97,27 @@ describe('Invoice numbers', () => {
     expect(n > invoiceNo).toBe(true);
     // The unique index refuses a second stay with the same number, deleted ones included.
     await expect(ctx.model('Stay').updateOne({ _id: next.id }, { $set: { invoiceNo } })).rejects.toThrow(/duplicate key/);
+  });
+
+  it('GET endpoints only read the number: summary and every other view leave the counter alone', async () => {
+    const stay = await checkIn('962');
+    const before = await counter();
+    const mgr = bearer(ctx.token.MANAGER);
+    const customerId = String(((await ctx.model('Stay').findById(stay.id).lean()) as any).customerId);
+    expect((await ctx.api().get(`${V1}/stays/${stay.id}/summary`).set(mgr).expect(200)).body.data.invoiceNo).toBeNull();
+    expect((await ctx.api().get(`${V1}/stays/${stay.id}`).set(mgr).expect(200)).body.data.invoiceNo).toBeNull();
+    expect((await ctx.api().get(`${V1}/stays/${stay.id}/bill`).set(mgr).expect(200)).body.data.invoiceNo).toBeNull();
+    expect((await ctx.api().get(`${V1}/rooms`).set(mgr).expect(200)).body.data.find((r: any) => r.number === '962').currentStay.invoiceNo).toBeNull();
+    expect((await ctx.api().get(`${V1}/customers/${customerId}`).set(mgr).expect(200)).body.data.stays.find((s: any) => s.id === stay.id).invoiceNo).toBeNull();
+    await ctx.api().get(`${V1}/stays/in-house`).set(mgr).expect(200);
+    expect(await counter()).toBe(before);
+    expect(((await ctx.model('Stay').findById(stay.id).lean()) as any).invoiceNo).toBeNull();
+
+    // Printing gives it, recorded with who and how.
+    const { invoiceNo } = (await number(stay.id).expect(200)).body.data;
+    expect(await counter()).toBe(before + 1);
+    expect(((await ctx.model('Stay').findById(stay.id).lean()) as any)).toMatchObject({ invoiceNo, invoiceNoSource: 'PRINT' });
+    expect(await ctx.model('AuditLog').exists({ action: 'INVOICE_NUMBER', stayId: stay.id, 'details.source': 'PRINT' })).toBeTruthy();
   });
 
   it('unknown stay is 404', async () => {

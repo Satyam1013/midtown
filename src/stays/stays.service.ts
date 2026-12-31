@@ -247,22 +247,18 @@ export class StaysService {
       const roomId = dto.roomId ?? (booking?.roomId ? String(booking.roomId) : null);
       if (!roomId) throw badRequest('ROOM_REQUIRED', 'Choose the room to check the guest into');
       dto.roomId = roomId;
-      const ownHold = !!booking?.roomId && String(booking.roomId) === roomId;
       // The status flip is the lock: of two simultaneous check-ins only one can match.
-      // A PREBOOKED room takes only the guest it is held for.
+      // A booking naming the room doesn't hold it (PREBOOKED is only left over from before).
       const room = await this.rooms.findOneAndUpdate(
-        { _id: roomId, status: { $in: ownHold ? [RoomStatus.VACANT, RoomStatus.PREBOOKED] : [RoomStatus.VACANT] } },
+        { _id: roomId, status: { $in: [RoomStatus.VACANT, RoomStatus.PREBOOKED] } },
         { $set: { status: RoomStatus.OCCUPIED } },
         { new: true, session },
       );
       if (!room) {
         const current = await this.rooms.findById(roomId).select('status number').session(session).lean();
         if (!current) throw notFound('Room');
-        if (current.status === RoomStatus.PREBOOKED) throw conflict('ROOM_NOT_AVAILABLE', `Room ${current.number} is held for a booking arriving today`);
         throw conflict('ROOM_NOT_VACANT', 'This room is not vacant');
       }
-      // Nights that another booking holds this room for are not free either.
-      await this.holds.assertNoClash(room._id, room.number, checkIn, checkOut, dto.bookingId ?? null, session);
       // Any rate the app sent is ignored. A booked room is charged what was booked
       // (later tariff changes don't apply); a walk-in is charged the room's own prices.
       const { guests, rate, lineId } = await this.checkInRate(room, dto, session);
@@ -331,10 +327,12 @@ export class StaysService {
         );
       }
       if (dto.bookingId) {
-        // The booking now holds the room the guest is in; a room it held before is released.
-        const oneRoom = (booking?.roomLines?.length ?? 0) <= 1;
-        await this.bookings.updateOne({ _id: dto.bookingId }, { $set: { status: BookingStatus.CHECKED_IN, ...(oneRoom ? { roomId: room._id } : {}) } }, { session });
-        if (booking?.roomId && !ownHold) await this.holds.sync([booking.roomId], session, afterCommit);
+        // The booking's noted room stays as it was; the room actually used is stored beside it.
+        await this.bookings.updateOne(
+          { _id: dto.bookingId },
+          { $set: { status: BookingStatus.CHECKED_IN }, $addToSet: { checkedInRoomIds: room._id } },
+          { session },
+        );
         if (lineId) {
           // Claims the line; a check-in racing for the same line conflicts and is retried with the next one.
           const claimed = await this.bookings.updateOne(
@@ -700,9 +698,9 @@ export class StaysService {
       const nightsBefore = this.nightsUpTo(stay, dto.businessDate);
       const nightsLeft = stay.nights - nightsBefore;
 
-      // Claim the target room: only a VACANT room can be taken, and only once.
+      // Claim the target room: only a free room can be taken, and only once. Bookings don't hold rooms.
       const target = await this.rooms.findOneAndUpdate(
-        { _id: dto.toRoomId, status: RoomStatus.VACANT },
+        { _id: dto.toRoomId, status: { $in: [RoomStatus.VACANT, RoomStatus.PREBOOKED] } },
         { $set: { status: RoomStatus.OCCUPIED } },
         { new: true, session },
       );
@@ -710,7 +708,6 @@ export class StaysService {
         if (!(await this.rooms.exists({ _id: dto.toRoomId }).session(session))) throw notFound('Room');
         throw conflict('ROOM_NOT_VACANT', 'The new room is not vacant');
       }
-      await this.holds.assertNoClash(target._id, target.number, dto.businessDate, stay.checkOut, stay.bookingId, session);
       const from = await this.rooms.findByIdAndUpdate(stay.roomId, { $set: { status: RoomStatus.DIRTY } }, { new: true, session });
 
       const segments = await this.segmentsOf(stay, session);
@@ -967,7 +964,12 @@ export class StaysService {
     stay.billNo = StayBillService.format(this.gst.settings.billPrefix, fy, await this.counters.next(`bill:${fy}`, session));
     stay.billDate = businessDate;
     // Kept if the bill was printed (and numbered) before; otherwise the next one.
-    if (!stay.invoiceNo) stay.invoiceNo = await this.nextInvoiceNo(session);
+    if (!stay.invoiceNo) {
+      stay.invoiceNo = await this.nextInvoiceNo(session);
+      stay.invoiceNoAt = new Date();
+      stay.invoiceNoSource = 'CHECKOUT';
+      await this.audit.record(AuditAction.INVOICE_NUMBER, stay._id, userObjectId(user), { invoiceNo: stay.invoiceNo, source: 'CHECKOUT' }, session, businessDate);
+    }
     await stay.save({ session });
     await this.audit.record(
       AuditAction.CHECKOUT,
@@ -1030,8 +1032,9 @@ export class StaysService {
    * POST /stays/:id/invoice-number: the stay's invoice number, given now if it has none.
    * In-house and checked-out stays only. Two devices asking at once get the same number:
    * the counter and the stay are written in one transaction, so the loser retries and finds it.
+   * The only place besides check-out that gives a number: every GET only reads it.
    */
-  async invoiceNumber(id: Types.ObjectId) {
+  async invoiceNumber(id: Types.ObjectId, user: Principal) {
     return this.tx.run(async ({ session }) => {
       const stay = await this.stays.findById(id).select('status invoiceNo').session(session);
       if (!stay) throw notFound('Stay');
@@ -1040,8 +1043,9 @@ export class StaysService {
         throw conflict('STAY_CANCELLED', 'This stay was cancelled; it gets no invoice number');
       }
       const invoiceNo = await this.nextInvoiceNo(session);
-      const set = await this.stays.updateOne({ _id: id, invoiceNo: null }, { $set: { invoiceNo } }, { session });
+      const set = await this.stays.updateOne({ _id: id, invoiceNo: null }, { $set: { invoiceNo, invoiceNoAt: new Date(), invoiceNoSource: 'PRINT' } }, { session });
       if (set.modifiedCount !== 1) throw conflict('INVOICE_NUMBER_CHANGED', 'The invoice number was just given; try again');
+      await this.audit.record(AuditAction.INVOICE_NUMBER, stay._id, userObjectId(user), { invoiceNo, source: 'PRINT' }, session);
       return { invoiceNo };
     });
   }

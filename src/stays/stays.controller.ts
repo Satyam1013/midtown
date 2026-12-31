@@ -112,8 +112,8 @@ export class StaysController {
   /** The stay's invoice number (MTH-000001), given now if it has none; the same one ever after. No body. */
   @HttpCode(200)
   @Post(':id/invoice-number')
-  invoiceNumber(@Param('id', ParseObjectIdPipe) id: Types.ObjectId) {
-    return this.stays.invoiceNumber(id);
+  invoiceNumber(@Param('id', ParseObjectIdPipe) id: Types.ObjectId, @CurrentUser() user: Principal) {
+    return this.stays.invoiceNumber(id, user);
   }
 
   @HttpCode(200)

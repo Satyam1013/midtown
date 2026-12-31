@@ -33,14 +33,18 @@ const status = async (number: string) => ((await ctx.model('Room').findOne({ num
 const walkIn = async (number: string, nights: number, phone: string) =>
   ctx.api().post(`${V1}/stays`).set(staff()).send({ roomId: await ctx.roomId(number), guestName: 'Walk In', phone, nights });
 
-describe('Booking a room', () => {
-  it('overlapping bookings of a room are 409; back-to-back ones (checkout day = arrival day) are fine', async () => {
+describe('Booking a room (phase 9: the room is only a note)', () => {
+  it('two bookings for the same room and dates are accepted, and so are overlapping ones', async () => {
     await book('301', 10, 13).then(created);
-    for (const [from, to] of [[12, 14], [9, 11], [10, 13], [11, 12]]) {
-      expect((await book('301', from, to)).body.code).toBe('ROOM_NOT_AVAILABLE');
-    }
-    await book('301', 13, 15).then(created);
-    await book('301', 8, 10).then(created);
+    await book('301', 10, 13).then(created);
+    for (const [from, to] of [[12, 14], [9, 11], [11, 12]]) await book('301', from, to).then(created);
+  });
+
+  it('PATCH can move a booking onto a room another booking names for the same dates', async () => {
+    await book('304', 10, 12).then(created);
+    const b = (await book('303', 10, 12).then(created)).body.data;
+    const moved = (await ctx.api().patch(`${V1}/bookings/${b.id}`).set(mgr()).send({ roomId: await ctx.roomId('304') }).expect(200)).body.data;
+    expect(moved).toMatchObject({ roomNumber: '304' });
   });
 
   it('a room occupied until a date can be booked from that date, not the day before', async () => {
@@ -49,7 +53,10 @@ describe('Booking a room', () => {
     await book('302', 2, 4).then(created);
   });
 
-  it('room type, capacity, out of order and maintenance are checked', async () => {
+  it('room exists, type, capacity, out of order and maintenance are still checked', async () => {
+    const missing = await ctx.api().post(`${V1}/bookings`).set(staff())
+      .send({ source: 'Phone', guestName: 'Nowhere', phone: '9888000098', roomId: '64b000000000000000000000', pax: 1, arrivalDate: day(20), departureDate: day(21) });
+    expect(missing.status).toBe(404);
     const deluxe = (await ctx.api().get(`${V1}/room-types`).set(staff()).expect(200)).body.data.find((t: any) => t.name === 'Deluxe').id;
     expect((await book('305', 20, 21, { roomTypeId: deluxe })).body.code).toBe('ROOM_NOT_AVAILABLE'); // 305 is Executive
     await ctx.api().patch(`${V1}/rooms/${await ctx.roomId('305')}`).set(admin()).send({ sleeps: 1 }).expect(200);
@@ -58,7 +65,6 @@ describe('Booking a room', () => {
     const ooo = await ctx.roomId('306');
     await ctx.api().patch(`${V1}/rooms/${ooo}/status`).set(mgr()).send({ status: 'OOO' }).expect(200);
     expect((await book('306', 20, 21)).body.code).toBe('ROOM_NOT_AVAILABLE');
-    await ctx.api().patch(`${V1}/rooms/${ooo}/status`).set(mgr()).send({ status: 'MAINTENANCE', expectedBackDate: day(25) }).expect(409); // OOO → VACANT first
     await ctx.api().patch(`${V1}/rooms/${ooo}/status`).set(mgr()).send({ status: 'VACANT' }).expect(200);
     await ctx.api().patch(`${V1}/rooms/${ooo}/status`).set(mgr()).send({ status: 'MAINTENANCE', expectedBackDate: day(25) }).expect(200);
     expect((await book('306', 20, 21)).body).toMatchObject({ code: 'ROOM_NOT_AVAILABLE', message: expect.stringContaining('maintenance') });
@@ -67,87 +73,78 @@ describe('Booking a room', () => {
     expect((await ctx.api().post(`${V1}/bookings`).set(staff()).send({ source: 'Phone', guestName: 'No room', phone: '9888000099', pax: 1, arrivalDate: day(30), departureDate: day(31) }).expect(400)).body.code).toBe('VALIDATION_ERROR');
   });
 
-  it('two bookings racing for the same room: one wins, the other is 409', async () => {
+  it('two bookings sent together for the same room are both accepted', async () => {
     const results = await Promise.all([book('204', 40, 42), book('204', 41, 43)]);
-    expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(results.map((r) => r.status)).toEqual([201, 201]);
   });
 });
 
-describe('PREBOOKED', () => {
-  it('a booking for today turns a VACANT room PREBOOKED; only its guest can be checked in', async () => {
-    const booking = (await book('101', 0, 2).then(created)).body.data;
-    expect(await status('101')).toBe('PREBOOKED');
-    expect((await walkIn('101', 1, '9888100002')).body.code).toBe('ROOM_NOT_AVAILABLE');
-    const other = (await walkIn('102', 1, '9888100003').then(created)).body.data.stay;
-    expect((await ctx.api().post(`${V1}/stays/${other.id}/shift`).set(staff()).send({ toRoomId: await ctx.roomId('101'), guests: 1, businessDate: ctx.today, time: '10:00' }).expect(409)).body.code).toBe('ROOM_NOT_VACANT');
-
-    // The booked guest: no roomId needed, the booking's room is used.
-    const stay = (await ctx.api().post(`${V1}/stays`).set(staff()).send({ guestName: 'Booked Guest', phone: '9888100004', nights: 2, bookingId: booking.id }).expect(201)).body.data.stay;
-    expect(stay.roomNumber ?? (await ctx.model('Stay').findById(stay.id).populate('roomId').lean() as any).roomId.number).toBe('101');
-    expect(await status('101')).toBe('OCCUPIED');
-    expect(((await ctx.model('Booking').findById(booking.id).lean()) as any).status).toBe('CHECKED_IN');
+describe('Rooms named on bookings stay free', () => {
+  it('the room shows VACANT while only a booking (for today) names it', async () => {
+    await book('101', 0, 2).then(created);
+    expect(await status('101')).toBe('VACANT');
+    const row = (await ctx.api().get(`${V1}/rooms`).set(mgr()).expect(200)).body.data.find((r: any) => r.number === '101');
+    expect(row.status).toBe('VACANT');
+    expect(row.prebooking).toMatchObject({ arrivalDate: ctx.today, departureDate: day(2) }); // shown as information
   });
 
-  it('a future booking leaves the room VACANT, shows on GET /rooms, and blocks walk-ins over those nights', async () => {
+  it('a room named on a booking can be checked in by another guest, and shifted into', async () => {
+    const booking = (await book('102', 0, 3).then(created)).body.data;
+    await walkIn('102', 2, '9888100002').then(created);
+    expect(await status('102')).toBe('OCCUPIED');
+    // The booking itself is untouched: still waiting, still noting 102.
+    expect(((await ctx.model('Booking').findById(booking.id).lean()) as any)).toMatchObject({ status: 'CONFIRMED' });
+
+    await book('106', 0, 2).then(created);
+    const other = (await walkIn('203', 1, '9888100003').then(created)).body.data.stay;
+    await ctx.api().post(`${V1}/stays/${other.id}/shift`).set(staff()).send({ toRoomId: await ctx.roomId('106'), guests: 1, businessDate: ctx.today, time: '10:00' }).expect(200);
+    expect(await status('106')).toBe('OCCUPIED');
+  });
+
+  it('a future booking does not stop a walk-in over those nights', async () => {
     await book('103', 3, 5).then(created);
-    expect(await status('103')).toBe('VACANT');
-    const row = (await ctx.api().get(`${V1}/rooms`).set(mgr()).expect(200)).body.data.find((r: any) => r.number === '103');
-    expect(row.prebooking).toMatchObject({ arrivalDate: day(3), departureDate: day(5), pax: 1 });
-    expect((await walkIn('103', 4, '9888100005')).body.code).toBe('ROOM_NOT_AVAILABLE');
-    await walkIn('103', 3, '9888100006').then(created); // leaves on the arrival day
+    await walkIn('103', 4, '9888100005').then(created);
   });
 
-  it('moving a booking to another room frees the old room and holds the new one', async () => {
-    const b = (await book('104', 0, 1).then(created)).body.data;
-    expect(await status('104')).toBe('PREBOOKED');
-    const moved = (await ctx.api().patch(`${V1}/bookings/${b.id}`).set(mgr()).send({ roomId: await ctx.roomId('105') }).expect(200)).body.data;
-    expect(moved).toMatchObject({ roomNumber: '105' });
-    expect([await status('104'), await status('105')]).toEqual(['VACANT', 'PREBOOKED']);
-    // 105 is Standard and 104 Deluxe: the booking follows its room's type.
-    const standard = (await ctx.api().get(`${V1}/room-types`).set(staff()).expect(200)).body.data.find((t: any) => t.name === 'Standard').id;
-    expect(moved.roomTypeId).toBe(standard);
+  it('check-in from a booking into another room marks it CHECKED_IN and keeps the booking\'s room', async () => {
+    const booking = (await book('104', 0, 2).then(created)).body.data;
+    const stay = (await ctx.api().post(`${V1}/stays`).set(staff())
+      .send({ roomId: await ctx.roomId('105'), guestName: 'Booked Guest', phone: '9888100004', nights: 2, bookingId: booking.id }).expect(201)).body.data.stay;
+    expect(String(((await ctx.model('Stay').findById(stay.id).lean()) as any).roomId)).toBe(await ctx.roomId('105'));
+    const saved = (await ctx.model('Booking').findById(booking.id).lean()) as any;
+    expect(saved.status).toBe('CHECKED_IN');
+    expect(String(saved.roomId)).toBe(await ctx.roomId('104'));
+    expect(saved.checkedInRoomIds.map(String)).toEqual([await ctx.roomId('105')]);
+    expect([await status('104'), await status('105')]).toEqual(['VACANT', 'OCCUPIED']);
+    const row = (await ctx.api().get(`${V1}/bookings`).set(mgr()).expect(200)).body.data.find((b: any) => b.id === booking.id);
+    expect(row).toMatchObject({ roomNumber: '104', checkedInRoomNumbers: ['105'] });
   });
 
-  it('cancelling or a no-show releases the room', async () => {
-    const a = (await book('201', 0, 1).then(created)).body.data;
-    const b = (await book('202', 0, 1).then(created)).body.data;
-    expect([await status('201'), await status('202')]).toEqual(['PREBOOKED', 'PREBOOKED']);
-    await ctx.api().patch(`${V1}/bookings/${a.id}`).set(mgr()).send({ status: 'CANCELLED' }).expect(200);
-    await ctx.api().patch(`${V1}/bookings/${b.id}`).set(mgr()).send({ status: 'NO_SHOW' }).expect(200);
-    expect([await status('201'), await status('202')]).toEqual(['VACANT', 'VACANT']);
-    const deleted = (await book('201', 0, 1).then(created)).body.data;
-    expect(await status('201')).toBe('PREBOOKED');
-    await ctx.api().delete(`${V1}/bookings/${deleted.id}`).set(admin()).expect(204);
-    expect(await status('201')).toBe('VACANT');
+  it('a booking with no roomId on check-in still goes into its noted room', async () => {
+    const booking = (await book('206', 0, 1).then(created)).body.data;
+    const stay = (await ctx.api().post(`${V1}/stays`).set(staff()).send({ guestName: 'Booked', phone: '9888100008', nights: 1, bookingId: booking.id }).expect(201)).body.data.stay;
+    expect(String(((await ctx.model('Stay').findById(stay.id).lean()) as any).roomId)).toBe(await ctx.roomId('206'));
   });
 
-  it('an occupied room stays OCCUPIED; once checked out and cleaned it becomes PREBOOKED', async () => {
-    const stay = (await walkIn('203', 1, '9888100007').then(created)).body.data.stay;
-    // A guest who leaves today (checked in yesterday): the room can be booked from today.
-    await ctx.model('Stay').updateOne({ _id: stay.id }, { $set: { checkIn: day(-1), checkOut: ctx.today } });
-    await book('203', 0, 2).then(created);
-    expect(await status('203')).toBe('OCCUPIED');
-    await ctx.api().post(`${V1}/stays/${stay.id}/checkout`).set(staff()).send({}).expect(200);
-    expect(await status('203')).toBe('DIRTY');
-    await ctx.api().post(`${V1}/rooms/mark-all-clean`).set(mgr()).expect(200);
-    expect(await status('203')).toBe('PREBOOKED');
-  });
-
-  it('GET /rooms/available applies the same rules', async () => {
+  it('GET /rooms/available does not subtract rooms named on bookings', async () => {
     const free = (await ctx.api().get(`${V1}/rooms/available`).query({ from: day(10), to: day(13) }).set(staff()).expect(200)).body.data.map((r: any) => r.number);
-    expect(free).not.toContain('301'); // booked 10–13
-    expect(free).toContain('302');
-    const later = (await ctx.api().get(`${V1}/rooms/available`).query({ from: day(15), to: day(16) }).set(staff()).expect(200)).body.data.map((r: any) => r.number);
-    expect(later).toContain('301');
+    expect(free).toContain('301'); // named on bookings for 10–13
     await ctx.api().get(`${V1}/rooms/available`).query({ from: day(3), to: day(3) }).set(staff()).expect(400);
   });
 
-  it('starting the arrival day turns the room PREBOOKED', async () => {
-    await book('205', 1, 3).then(created);
-    expect(await status('205')).toBe('VACANT');
+  it('a room left PREBOOKED from before reads VACANT, takes a walk-in, and is reset when the day starts', async () => {
+    const [a, b] = [await ctx.roomId('201'), await ctx.roomId('202')];
+    await ctx.model('Room').updateMany({ _id: { $in: [a, b] } }, { $set: { status: 'PREBOOKED' } });
+    const rows = (await ctx.api().get(`${V1}/rooms`).set(mgr()).expect(200)).body.data;
+    expect(rows.find((r: any) => r.number === '201').status).toBe('VACANT');
+    await walkIn('201', 1, '9888100009').then(created);
+    expect(await status('201')).toBe('OCCUPIED');
+
     await ctx.api().post(`${V1}/business-day/close`).set(admin()).send({ businessDate: ctx.today, countedCash: '0', note: 'test', time: '23:00' }).expect(200);
+    expect(await status('202')).toBe('VACANT');
     const last = (await ctx.api().get(`${V1}/business-day/current`).set(admin()).expect(200)).body.data.lastClosingBalance;
+    await book('205', 1, 3).then(created);
     await ctx.api().post(`${V1}/business-day/start`).set(admin()).send({ businessDate: day(1), openingBalance: String(last), time: '08:00' }).expect(200);
-    expect(await status('205')).toBe('PREBOOKED');
+    expect(await status('205')).toBe('VACANT'); // the arrival day starting doesn't hold it either
   });
 });

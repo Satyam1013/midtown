@@ -140,6 +140,13 @@ export class Stay {
   @Prop({ type: String, default: null })
   invoiceNo: string | null;
 
+  /** When and how the invoice number was given: PRINT (POST /stays/:id/invoice-number) or CHECKOUT. */
+  @Prop({ type: Date, default: null })
+  invoiceNoAt: Date | null;
+
+  @Prop({ type: String, enum: ['PRINT', 'CHECKOUT', null], default: null })
+  invoiceNoSource: 'PRINT' | 'CHECKOUT' | null;
+
   /** Set when a stay with an invoice number is deleted: the number stays cancelled, never reused. */
   @Prop({ type: Date, default: null })
   invoiceCancelledAt: Date | null;

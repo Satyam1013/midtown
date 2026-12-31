@@ -48,9 +48,13 @@ export class Booking {
   @Prop(ref('RoomType'))
   roomTypeId: Types.ObjectId;
 
-  /** The room this booking holds for [arrivalDate, departureDate). Desk bookings always have one. */
+  /** The room noted on the booking ("tentatively this room"). It does not lock the room. */
   @Prop(ref('Room', { required: false }))
   roomId: Types.ObjectId | null;
+
+  /** Rooms the guests were actually checked into; may differ from roomId. */
+  @Prop({ type: [Types.ObjectId], ref: 'Room', default: [] })
+  checkedInRoomIds: Types.ObjectId[];
 
   @Prop({ required: true, min: 1, default: 1 })
   rooms: number;

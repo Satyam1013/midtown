@@ -11,3 +11,4 @@ gst-report-*.csv
 early-checkout-report.csv
 booking-report.csv
 stay-bills-report.csv
+invoice-numbers-report.csv

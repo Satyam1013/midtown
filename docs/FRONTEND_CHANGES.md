@@ -1257,3 +1257,27 @@ Room-billed food, charged services and delivered room laundry were always on the
 - customers whose stored `totalSpent` differs.
 
 Each row has the difference and a proposed fix. Nothing is changed.
+
+### Invoice numbers: only on print or check-out
+
+- **Read-only GETs.** Every GET only reads `invoiceNo` (null until given): `/stays/:id/summary`, `/stays/:id`, `/stays/:id/bill`, `/rooms`, `/customers/:id` and the rest. None of them gives a number; a test checks the counter doesn't move.
+- **Where numbers are given:**
+  - `POST /stays/:id/invoice-number`: call it **only when staff press print**, never on opening a screen;
+  - `POST /stays/:id/checkout`.
+- **Tracking.** Each number given now records `invoiceNoAt` and `invoiceNoSource` (`PRINT` or `CHECKOUT`), plus an `INVOICE_NUMBER` audit entry with the user.
+- **Report.** `npm run migrate:invoice-numbers` lists, in `invoice-numbers-report.csv`:
+  - numbered stays that were neither printed (no `POST /stays/:id/bill-prints`) nor checked out;
+  - any number no stay holds.
+
+  Nothing is changed.
+
+## Pre-bookings do not lock rooms (phase 9)
+
+A booking's `roomId` is only a note ("tentatively this room").
+
+- `POST /bookings` and `PATCH /bookings/:id`: two bookings may name the same room on the same or overlapping dates. Still checked: the room exists (404), suits the room type and guest count, is not out of order or under maintenance on the arrival date, and has no guest in house past the arrival date (409 `ROOM_NOT_AVAILABLE`).
+- `POST /stays`: any guest can be checked into a room a booking names, for today or any date. The old 409 "held for a booking arriving today" is gone. Shifting into such a room also works.
+- Check-in with `bookingId` into a different room: the booking becomes `CHECKED_IN`; its `roomId`/`roomNumber` stay as noted. Rooms actually used are in the new `checkedInRoomIds` / `checkedInRoomNumbers` on `GET /bookings` rows. Without `roomId`, check-in still uses the booking's noted room.
+- Room status: the backend no longer sets `PREBOOKED`. `GET /rooms` and `GET /rooms/available` never return it; a room with no stay is `VACANT` (or `DIRTY`, `OOO`, `MAINTENANCE`). `prebooking` on `GET /rooms` still shows the next booking naming the room, as information.
+- `GET /rooms/available` and room-type `availableRooms` no longer subtract rooms named on bookings; only in-house stays, out of order and maintenance.
+- Bookings never checked in still become `EXPIRED` (phase 7).

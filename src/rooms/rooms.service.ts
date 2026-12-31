@@ -69,6 +69,8 @@ export class RoomsService {
       const stay = stayByRoom.get(String(room._id));
       return {
         ...room,
+        // Bookings don't set a room's status; a PREBOOKED left from before reads as VACANT.
+        status: room.status === RoomStatus.PREBOOKED ? RoomStatus.VACANT : room.status,
         category: room.category ?? type?.category ?? null,
         features: room.features ?? [],
         images: images.filter((i) => String(i.roomId) === String(room._id)).map((i) => ({ id: i._id, url: i.url })),
@@ -86,7 +88,7 @@ export class RoomsService {
         doubleRate: toD128(doubleRateOf(room)),
         roomType: type ? { id: type._id, name: type.name, category: type.category ?? null, tariff: type.tariff } : null,
         currentStay: stay ? { ...stay, balance: balances.get(String(stay._id)) ?? toD128('0') } : null,
-        /** The next booking holding this room (CONFIRMED / ARRIVING, not yet departed). */
+        /** The next booking that names this room (CONFIRMED / ARRIVING). Information only: it doesn't hold the room. */
         prebooking: holds.get(String(room._id)) ?? null,
       };
     });

@@ -49,6 +49,8 @@ const bookingRow = <T extends Record<string, any>>(b: T) => ({
   phone: b.phone ?? '',
   roomId: b.roomId ?? null,
   roomNumber: b.roomNumber ?? null,
+  checkedInRoomIds: b.checkedInRoomIds ?? [],
+  checkedInRoomNumbers: b.checkedInRoomNumbers ?? [],
   roomTypeId: b.roomTypeId ?? null,
   rooms: b.rooms ?? 1,
   pax: b.pax ?? 1,
@@ -114,11 +116,18 @@ export class BookingsService {
     return new Paged(rows.map(bookingRow), { page, limit, total: all.length });
   }
 
-  /** Adds roomNumber, as GET /bookings shows each booking. */
-  private async withRoomNumbers<T extends { roomId?: Types.ObjectId | null }>(items: T[]) {
-    const rooms = await this.roomModel.find({ _id: { $in: items.map((b) => b.roomId).filter(Boolean) } }).select('number').setOptions({ withDeleted: true }).lean();
+  /** Adds roomNumber (the noted room) and the numbers of the rooms actually checked into. */
+  private async withRoomNumbers<T extends { roomId?: Types.ObjectId | null; checkedInRoomIds?: Types.ObjectId[] }>(items: T[]) {
+    const ids = items.flatMap((b) => [b.roomId, ...(b.checkedInRoomIds ?? [])]).filter(Boolean);
+    const rooms = await this.roomModel.find({ _id: { $in: ids } }).select('number').setOptions({ withDeleted: true }).lean();
     const numberOf = new Map(rooms.map((r) => [String(r._id), r.number]));
-    return items.map((b) => ({ ...b, roomId: b.roomId ?? null, roomNumber: b.roomId ? (numberOf.get(String(b.roomId)) ?? null) : null }));
+    return items.map((b) => ({
+      ...b,
+      roomId: b.roomId ?? null,
+      roomNumber: b.roomId ? (numberOf.get(String(b.roomId)) ?? null) : null,
+      checkedInRoomIds: b.checkedInRoomIds ?? [],
+      checkedInRoomNumbers: (b.checkedInRoomIds ?? []).map((id) => numberOf.get(String(id)) ?? null),
+    }));
   }
 
   /**
