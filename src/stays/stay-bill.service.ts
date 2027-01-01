@@ -15,6 +15,7 @@ import { DayRegisterEntry } from '../entries/schemas/day-register-entry.schema';
 import { FolioService, SOURCE_SECTION } from '../folio/folio.service';
 import { FolioLine, FolioSource } from '../folio/schemas/folio-line.schema';
 import { Kot } from '../kots/schemas/kot.schema';
+import { RoomType } from '../room-types/schemas/room-type.schema';
 import { Room } from '../rooms/schemas/room.schema';
 import { BillPrintDto, BillTaxDto } from './dto/stay.dto';
 import { BillPrint, BillSectionAmounts } from './schemas/bill-print.schema';
@@ -23,6 +24,31 @@ import { billTaxView, StayViewService } from './stay-view.service';
 
 
 const money = (d: { toFixed(n: number): string }) => d.toFixed(2);
+
+/** The value most often seen (the first on a tie); null for none. */
+const mostCommon = (xs: number[]) => {
+  const n = new Map<number, number>();
+  for (const x of xs) n.set(x, (n.get(x) ?? 0) + 1);
+  return [...n.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+};
+
+/**
+ * What an app adds up from GET /stays/:id/invoice: per section, the amounts before GST,
+ * plus GST at the section's rate (or a line's own rate), rounded to paisa per rate as
+ * the server's GST lines are. Used to check the invoice against the stay's final bill.
+ */
+export function invoiceAppTotal(inv: { sections: { gstRate: number; lines: { amount: number; gstRate?: number }[] }[] }) {
+  let total = dec(0);
+  for (const sec of inv.sections) {
+    const byRate = new Map<number, ReturnType<typeof dec>>();
+    for (const l of sec.lines) {
+      const r = l.gstRate ?? sec.gstRate;
+      byRate.set(r, (byRate.get(r) ?? dec(0)).plus(dec(String(l.amount))));
+    }
+    for (const [r, base] of byRate) total = total.plus(base).plus(base.times(r).dividedBy(100).toDecimalPlaces(2));
+  }
+  return Number(total.toFixed(2));
+}
 
 type BillItem = { description: string; qty: number; rate: string; amount: string; gstRate: number | null };
 
@@ -35,6 +61,7 @@ export class StayBillService {
     @InjectModel(DayRegisterEntry.name) private readonly entries: Model<DayRegisterEntry>,
     @InjectModel(Kot.name) private readonly kots: Model<Kot>,
     @InjectModel(Room.name) private readonly rooms: Model<Room>,
+    @InjectModel(RoomType.name) private readonly types: Model<RoomType>,
     @InjectModel(BillPrint.name) private readonly prints: Model<BillPrint>,
     private readonly view: StayViewService,
     private readonly folioService: FolioService,
@@ -45,8 +72,17 @@ export class StayBillService {
     private readonly tx: TransactionService,
   ) {}
 
+  /**
+   * The bill from stored data only: folio lines, the stay's room segments and KOT items
+   * as saved. Later tariff or menu price changes don't reach it. `withDeleted` also finds
+   * a voided stay; `foodTime` labels food lines with the order time instead of the KOT number.
+   */
   async build(stayId: Types.ObjectId) {
-    const stay = await this.stays.findById(stayId).lean();
+    return (await this.assemble(stayId)).bill;
+  }
+
+  private async assemble(stayId: Types.ObjectId, opts: { withDeleted?: boolean; foodTime?: boolean } = {}) {
+    const stay = await this.stays.findById(stayId).setOptions({ withDeleted: !!opts.withDeleted }).lean();
     if (!stay) throw notFound('Stay');
     const [decorated] = await this.view.decorate([stay]);
     const lines = await this.folio.find({ stayId }).sort({ createdAt: 1 }).lean();
@@ -54,7 +90,7 @@ export class StayBillService {
     const [kots, entries, room] = await Promise.all([
       this.kots.find({ _id: { $in: kotIds } }).lean(),
       this.entries.find({ _id: { $in: lines.map((l) => l.entryId).filter(Boolean) } }).lean(),
-      this.rooms.findById(stay.roomId).select('number').setOptions({ withDeleted: true }).lean(),
+      this.rooms.findById(stay.roomId).select('number roomTypeId').setOptions({ withDeleted: true }).lean(),
     ]);
     const kotOf = new Map(kots.map((k) => [String(k._id), k]));
     const entryOf = new Map(entries.map((e) => [String(e._id), e]));
@@ -72,6 +108,8 @@ export class StayBillService {
       return { pct, ...this.gst.fromTotal(l.amount, pct) };
     };
 
+    // Older stays: charges with GST inside them, per section, at their value before GST.
+    const taxInside: Partial<Record<GstSection, { description: string; amount: string; gstRate: number }[]>> = {};
     const sections = (['STAY', 'FOOD', 'OTHER'] as GstSection[]).map((key) => {
       const own = lines.filter((l) => SOURCE_SECTION[l.source] === key || (l.source === FolioSource.ADJUSTMENT && (l.section ?? 'STAY') === key));
       const gstLines = lines.filter((l) => l.source === FolioSource.GST && l.section === key);
@@ -85,6 +123,9 @@ export class StayBillService {
       const chargeRates = [...new Set(parts.filter((_, i) => own[i].source !== FolioSource.ADJUSTMENT).map((p) => p.pct))];
       const rate = saved ? saved[key] : chargeRates.length === 1 ? chargeRates[0] : chargeRates.length ? null : 0;
       const itemRate = (own: number) => (saved ? saved[key] : own);
+      if (parts.some((p, i) => own[i].source !== FolioSource.ADJUSTMENT && !dec(p.cgst).plus(dec(p.sgst)).isZero())) {
+        taxInside[key] = own.map((l, i) => ({ description: l.head, amount: money(parts[i].taxable), gstRate: l.source === FolioSource.ADJUSTMENT && saved ? 0 : parts[i].pct }));
+      }
       let items: BillItem[];
       const adjustmentItems = adjustments.map((l) => {
         const p = parts[own.indexOf(l)];
@@ -104,8 +145,9 @@ export class StayBillService {
           const i = own.indexOf(l);
           const kot = l.kotId ? kotOf.get(String(l.kotId)) : null;
           if (kot) {
+            const label = opts.foodTime ? this.dates.nowTime((kot as any).createdAt ?? new Date()) : `KOT #${kot.number}`;
             return kot.items.map((it) => ({
-              description: `${it.name} (KOT #${kot.number})`,
+              description: `${it.name} (${label})`,
               qty: it.qty,
               rate: money(dec(it.price)),
               amount: money(dec(it.price).times(it.qty)),
@@ -137,7 +179,7 @@ export class StayBillService {
     }
     const paid = [...byMode.values()].reduce((a, b) => a.plus(b), dec(0));
     const grand = sumBreakups(sections.map((x) => ({ taxable: dec(x.taxable), cgst: dec(x.cgst), sgst: dec(x.sgst), total: dec(x.total) })));
-    return {
+    const bill = {
       billNo: stay.billNo,
       invoiceNo: stay.invoiceNo ?? null,
       billDate: stay.billDate,
@@ -161,6 +203,54 @@ export class StayBillService {
       payments: [...byMode.entries()].filter(([, a]) => !a.isZero()).map(([mode, amount]) => ({ mode, amount: money(amount) })),
       paid: money(paid),
       balance: money(grand.total.minus(paid)),
+    };
+    return { stay, room, bill, taxInside };
+  }
+
+  /**
+   * GET /stays/:id/invoice: the bill for downloads and the manual bill, from stored data.
+   * Read only: never assigns an invoice number ("" until there is one). Each line's
+   * amount is before GST; the app adds CGST + SGST at the section's gstRate, or at the
+   * line's own gstRate when it has one (discounts are not taxed: GST is on the charges).
+   */
+  async invoice(stayId: Types.ObjectId) {
+    const { stay, room, bill, taxInside } = await this.assemble(stayId, { withDeleted: true, foodTime: true });
+    const type = room?.roomTypeId ? await this.types.findById(room.roomTypeId).select('name').setOptions({ withDeleted: true }).lean() : null;
+    const num = (x: string) => Number(x);
+    const sections = bill.sections.map((sec) => {
+      const inside = taxInside[sec.key as GstSection];
+      const raw = inside
+        ? inside.map((l) => ({ description: l.description, qty: 1, rate: l.amount, amount: l.amount, gstRate: l.gstRate }))
+        : sec.lines.map((l) => ({ ...l, description: sec.key === 'STAY' && /^Room /.test(l.description) ? `Room tariff (${l.description})` : l.description }));
+      const rate = sec.gstRate ?? mostCommon(raw.filter((l) => num(l.amount) > 0).map((l) => l.gstRate ?? 0)) ?? 0;
+      return {
+        key: sec.key.toLowerCase() as 'stay' | 'food' | 'other',
+        gstRate: rate,
+        lines: raw.map((l) => ({
+          description: l.description,
+          qty: l.qty,
+          rate: num(l.rate),
+          amount: num(l.amount),
+          ...((l.gstRate ?? rate) !== rate ? { gstRate: l.gstRate ?? 0 } : {}),
+        })),
+      };
+    });
+    return {
+      stayId: stay._id,
+      status: stay.status,
+      invoiceNo: stay.invoiceNo ?? '',
+      roomNumber: room?.number ?? '',
+      roomType: type?.name ?? '',
+      persons: stay.guests ?? 1,
+      guest: { name: stay.guestName ?? '', phone: stay.phone ?? '', address: stay.guestAddress ?? '', gstin: stay.guestGstin ?? '' },
+      checkInDate: stay.checkInDate ?? stay.checkIn,
+      checkInTime: stay.checkInTime ?? '',
+      checkOutDate: stay.checkOutDate ?? stay.checkOut,
+      checkOutTime: stay.checkOutTime ?? '',
+      nights: stay.nights,
+      sections: sections.filter((x) => x.lines.length),
+      /** The bill total, to check against what the app adds up. */
+      total: num(bill.total),
     };
   }
 
@@ -187,13 +277,14 @@ export class StayBillService {
       type: dto.type,
       which: dto.which,
       billNo: bill.billNo,
+      invoiceNo: bill.invoiceNo,
       amounts,
       actualAmounts,
       serverAmounts,
       difference,
       billTax: bill.billTax ? { stay: bill.billTax.stay, food: bill.billTax.food, other: bill.billTax.other } : null,
     });
-    await this.audit.record(AuditAction.BILL_PRINT, stayId, userObjectId(user), { printId: record._id, type: dto.type, which: dto.which, amounts, actualAmounts, difference }, null, businessDate);
+    await this.audit.record(AuditAction.BILL_PRINT, stayId, userObjectId(user), { printId: record._id, type: dto.type, which: dto.which, invoiceNo: bill.invoiceNo, amounts, actualAmounts, difference }, null, businessDate);
     return record;
   }
 

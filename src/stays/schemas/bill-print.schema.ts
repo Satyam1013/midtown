@@ -27,6 +27,10 @@ export class BillPrint {
   @Prop({ type: String, default: null })
   billNo: string | null;
 
+  /** The stay's invoice number when printed (MTH-…); a manual bill uses the same one. Never assigned here. */
+  @Prop({ type: String, default: null })
+  invoiceNo: string | null;
+
   /** Amounts printed on the bill. */
   @Prop({ type: Object, required: true })
   amounts: BillSectionAmounts;

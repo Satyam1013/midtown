@@ -1281,3 +1281,14 @@ A booking's `roomId` is only a note ("tentatively this room").
 - Room status: the backend no longer sets `PREBOOKED`. `GET /rooms` and `GET /rooms/available` never return it; a room with no stay is `VACANT` (or `DIRTY`, `OOO`, `MAINTENANCE`). `prebooking` on `GET /rooms` still shows the next booking naming the room, as information.
 - `GET /rooms/available` and room-type `availableRooms` no longer subtract rooms named on bookings; only in-house stays, out of order and maintenance.
 - Bookings never checked in still become `EXPIRED` (phase 7).
+
+## Stay invoice for downloads and manual bills (phase 10)
+
+- `GET /stays/:id/invoice` (desk roles): read only, never assigns a number; `invoiceNo` is `""` until `POST /stays/:id/invoice-number` or check-out gives one. Works for running, checked-out and voided stays. Built from stored data only (room segments, KOT items and folio lines as saved), so later tariff or menu changes don't change it. After an early check-out the room line shows the billed nights.
+  - Shape as in the phase 10 prompt: `invoiceNo, roomNumber, roomType, persons, guest {name, phone, address, gstin}, checkInDate, checkInTime, checkOutDate, checkOutTime, sections[{key: stay|food|other, gstRate, lines[{description, qty, rate, amount}]}]`. Sections with no lines are left out. Amounts are numbers, before GST.
+  - Extra fields: `stayId`, `status`, `nights`, and `total` (the final bill total) to check against.
+  - **A line may carry its own `gstRate`**; when present, use it instead of the section's. Discounts have `gstRate: 0`: GST is charged on the charges before the discount, as on the check-out bill. Without honouring this, a stay with a discount would come out higher by the GST on the discount. Older stays whose charges had GST inside show each charge at its value before GST, with its own rate.
+  - Food lines read `Item (HH:MM)` (order time); cancelled orders are left out. Laundry and priced requests are in `other`, once.
+  - Add up: per section, group lines by rate, GST = round(base × rate / 100, 2), split in half for CGST/SGST. That equals `total`.
+- `POST /stays/:id/bill-prints` stores and returns `invoiceNo` (the stay's number, or null). A print never assigns or changes a number. For a manual bill call `POST /stays/:id/invoice-number` first, as now.
+- `GET /entries` and `GET /daybook/register`: every line has `stayId` (string or null). Stay lines (advance, part payment, check-out, refund, laundry or service charged to the room) carry it; manual entries and expenses are null. Room-service orders paid on delivery are restaurant sales, not stay payments, so they stay null.

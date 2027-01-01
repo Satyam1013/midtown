@@ -32,7 +32,8 @@
     "migrate:invoice-numbers": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-invoice-numbers.ts",
     "migrate:bookings": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-bookings.ts",
     "migrate:stay-bills": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-stay-bills.ts",
-    "migrate:prebooked-rooms": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-prebooked-rooms.ts"
+    "migrate:prebooked-rooms": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-prebooked-rooms.ts",
+    "migrate:stay-invoices": "ts-node -r tsconfig-paths/register src/database/seeds/migrate-stay-invoices.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1175.0",

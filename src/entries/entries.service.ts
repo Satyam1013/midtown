@@ -55,7 +55,7 @@ export class EntriesService {
       this.entries.find({ businessDate: date, settlementId: null }).sort({ time: 1, createdAt: 1 }).lean(),
       this.daybook.settlementRows(date),
     ]);
-    return [...rows.map((e) => ({ ...e, ...entryStamps(e), source: sourceOf(e), shortfall: e.shortfall ?? null })), ...settled].sort((a: any, b: any) =>
+    return [...rows.map((e) => ({ ...e, stayId: e.stayId ?? null, ...entryStamps(e), source: sourceOf(e), shortfall: e.shortfall ?? null })), ...settled].sort((a: any, b: any) =>
       (a.time || '').localeCompare(b.time || ''),
     );
   }

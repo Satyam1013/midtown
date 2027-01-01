@@ -395,6 +395,7 @@ export class DaybookService {
         source: 'EXPENSE',
         time: x.time ?? '',
         roomNumber: null,
+        stayId: null,
         guestName: x.vendor,
         phone: null,
         vehicle: null,

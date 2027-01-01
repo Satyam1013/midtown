@@ -27,6 +27,15 @@ export class StaysController {
     return this.bills.build(id);
   }
 
+  /**
+   * The bill for downloads and manual bills, rebuilt from stored data (running,
+   * checked-out or voided stays). Read only: invoiceNo is "" until one is assigned.
+   */
+  @Get(':id/invoice')
+  invoice(@Param('id', ParseObjectIdPipe) id: Types.ObjectId) {
+    return this.bills.invoice(id);
+  }
+
   /** Records that a bill was printed. Audit only: no accounting changes. */
   @Post(':id/bill-prints')
   recordPrint(@Param('id', ParseObjectIdPipe) id: Types.ObjectId, @Body() dto: BillPrintDto, @CurrentUser() user: Principal) {
