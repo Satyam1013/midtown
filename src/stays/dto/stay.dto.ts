@@ -292,6 +292,62 @@ export class UpdateStayDto {
   billedNights?: number;
 }
 
+export const INVOICE_TYPES = ['GENERATED', 'MANUAL', 'NONE'] as const;
+export const INVOICE_DOCUMENTS = ['combined', 'stay', 'food', 'other', 'separate'] as const;
+const money2 = { maxDecimalPlaces: 2, allowNaN: false, allowInfinity: false };
+
+/** One line of the bill as issued. Numbers; amount is before GST (negative for a discount). */
+export class IssuedLineDto {
+  @ApiProperty() @IsString() @MaxLength(300)
+  description: string;
+
+  @ApiProperty() @IsNumber(money2) @Min(0) @Max(100000)
+  qty: number;
+
+  @ApiProperty() @IsNumber(money2) @Min(-100000000) @Max(100000000)
+  rate: number;
+
+  @ApiProperty() @IsNumber(money2) @Min(-100000000) @Max(100000000)
+  amount: number;
+
+  /** The line's own GST rate, when it differs from the section's. */
+  @ApiPropertyOptional() @IsOptional() @IsNumber(money2) @Min(0) @Max(100)
+  gstRate?: number;
+}
+
+export class IssuedSectionDto {
+  @ApiProperty({ enum: ['stay', 'food', 'other'] }) @IsIn(['stay', 'food', 'other'])
+  key: 'stay' | 'food' | 'other';
+
+  @ApiProperty() @IsNumber(money2) @Min(0) @Max(100)
+  gstRate: number;
+
+  @ApiProperty({ type: [IssuedLineDto] })
+  @IsArray() @ArrayMaxSize(500) @ValidateNested({ each: true }) @Type(() => IssuedLineDto)
+  lines: IssuedLineDto[];
+}
+
+/**
+ * The bill chosen on the check-out sheet. `generate` decides whether the stay gets an
+ * invoice number; type, documents and sections are only a record of what was printed
+ * and never change money figures.
+ */
+export class CheckoutInvoiceDto {
+  @ApiProperty() @IsBoolean()
+  generate: boolean;
+
+  @ApiProperty({ enum: INVOICE_TYPES }) @IsIn(INVOICE_TYPES)
+  type: (typeof INVOICE_TYPES)[number];
+
+  @ApiProperty({ enum: INVOICE_DOCUMENTS, isArray: true })
+  @IsArray() @ArrayMaxSize(5) @IsIn(INVOICE_DOCUMENTS, { each: true })
+  documents: (typeof INVOICE_DOCUMENTS)[number][];
+
+  @ApiProperty({ type: [IssuedSectionDto] })
+  @IsArray() @ArrayMaxSize(3) @ValidateNested({ each: true }) @Type(() => IssuedSectionDto)
+  sections: IssuedSectionDto[];
+}
+
 export class CheckOutDto {
   /** Ignored: checkout always posts to the open business day. Accepted for older apps. */
   @ApiPropertyOptional({ type: String })
@@ -342,6 +398,14 @@ export class CheckOutDto {
   @ApiPropertyOptional({ type: [CheckoutAdjustmentDto] })
   @IsOptional() @IsArray() @ArrayMaxSize(10) @ValidateNested({ each: true }) @Type(() => CheckoutAdjustmentDto)
   adjustments?: CheckoutAdjustmentDto[];
+
+  /**
+   * The bill chosen on the check-out sheet. Missing (older apps): as before, the stay
+   * keeps any number it has or gets the next one. Sent: a number only when `generate`.
+   */
+  @ApiPropertyOptional({ type: CheckoutInvoiceDto })
+  @IsOptional() @ValidateNested() @Type(() => CheckoutInvoiceDto)
+  invoice?: CheckoutInvoiceDto;
 
   /** Moves this much of the unpaid balance onto the customer's credit (udhaar) instead of leaving a shortfall. */
   @ApiPropertyOptional({ type: String })

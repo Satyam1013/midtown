@@ -118,11 +118,11 @@ export class StaysController {
     return this.stays.shift(id, dto, user);
   }
 
-  /** The stay's invoice number (MTH-000001), given now if it has none; the same one ever after. No body. */
+  /** Kept for older apps: no longer gives a number (only check-out does). A checked-out stay's number, else null. */
   @HttpCode(200)
   @Post(':id/invoice-number')
-  invoiceNumber(@Param('id', ParseObjectIdPipe) id: Types.ObjectId, @CurrentUser() user: Principal) {
-    return this.stays.invoiceNumber(id, user);
+  invoiceNumber(@Param('id', ParseObjectIdPipe) id: Types.ObjectId) {
+    return this.stays.invoiceNumber(id);
   }
 
   @HttpCode(200)

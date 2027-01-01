@@ -28,6 +28,7 @@ import { Staff, StaffSchema } from '../staff/schemas/staff.schema';
 import { RoomShift, RoomShiftSchema } from '../stays/schemas/room-shift.schema';
 import { Stay, StaySchema } from '../stays/schemas/stay.schema';
 import { BillPrint, BillPrintSchema } from '../stays/schemas/bill-print.schema';
+import { IssuedBill, IssuedBillSchema } from '../stays/schemas/issued-bill.schema';
 import { Settlement, SettlementSchema } from '../stays/schemas/settlement.schema';
 import { StockItem, StockItemSchema } from '../stock/schemas/stock-item.schema';
 import { StockMovement, StockMovementSchema } from '../stock/schemas/stock-movement.schema';
@@ -64,6 +65,7 @@ const models = MongooseModule.forFeature([
   { name: Staff.name, schema: StaffSchema },
   { name: Stay.name, schema: StaySchema },
   { name: BillPrint.name, schema: BillPrintSchema },
+  { name: IssuedBill.name, schema: IssuedBillSchema },
   { name: Settlement.name, schema: SettlementSchema },
   { name: StockItem.name, schema: StockItemSchema },
   { name: StockMovement.name, schema: StockMovementSchema },

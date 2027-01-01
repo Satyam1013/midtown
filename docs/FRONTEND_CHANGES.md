@@ -1292,3 +1292,30 @@ A booking's `roomId` is only a note ("tentatively this room").
   - Add up: per section, group lines by rate, GST = round(base × rate / 100, 2), split in half for CGST/SGST. That equals `total`.
 - `POST /stays/:id/bill-prints` stores and returns `invoiceNo` (the stay's number, or null). A print never assigns or changes a number. For a manual bill call `POST /stays/:id/invoice-number` first, as now.
 - `GET /entries` and `GET /daybook/register`: every line has `stayId` (string or null). Stay lines (advance, part payment, check-out, refund, laundry or service charged to the room) carry it; manual entries and expenses are null. Room-service orders paid on delivery are restaurant sales, not stay payments, so they stay null.
+
+## Invoice number only at check-out (phase 11)
+
+- `POST /stays/:id/checkout` takes an optional `invoice`: `{ generate, type: GENERATED|MANUAL|NONE, documents: [combined|stay|food|other|separate], sections: [{ key, gstRate, lines: [{ description, qty, rate, amount, gstRate? }] }] }` (amounts before GST, numbers).
+  - `generate: true`: the stay gets the next `MTH-…` number in the check-out transaction. `false`: no number; the counter doesn't move.
+  - `type: NONE` with `generate: true` is 400 `INVOICE_INVALID`.
+  - A number the stay got earlier from the old print button is cancelled at this check-out (kept in `cancelledInvoiceNos` with who and when, never reused). The stay then gets a new one only with `generate: true`.
+  - Without `invoice` (older apps): as before, a number printed earlier is kept, else the next one is given.
+  - `type`, `documents` and `sections` are only a record of the printed bill (collection `issued_bills`, with the server's own figures and the difference). They never change the folio, payments, register, reports or credit.
+  - Response: `invoiceNo` at the top level and on `stay` (null when none).
+  - A second check-out of the same stay: 409 `STAY_NOT_IN_HOUSE` ("This stay has already checked out"), or the first result when the same `Idempotency-Key` is sent. No second number either way.
+- `GET /rooms` (and every stay view) returns `invoiceNo: null` while a stay is checked in.
+- `GET /stays/:id/invoice`: for a checked-out stay with a `GENERATED` or `MANUAL` bill, `sections` are the stored ones (a manual bill downloads as issued), with `billType` and `documents`; `total` is still the real bill total. `NONE` and older stays: the actual figures as before; `billType: null`.
+- `POST /stays/:id/invoice-number` no longer gives a number: it returns a checked-out stay's number, else `null`. `POST /stays/:id/bill-prints` still records a print (audit only). Both are kept for older apps and can be removed once none call them.
+- The manual-bills report (`GET /reports/manual-bills`) lists manual bills chosen at check-out as well as older printed ones.
+
+## Bill history (phase 12)
+
+- `GET /bills?from=YYYY-MM-DD&to=YYYY-MM-DD` (admin, manager, staff): `{ bills: [...] }`, every bill issued in the range (business date of the check-out, both ends included), newest first, no paging. Read only.
+  - Each bill: `stayId, invoiceNo ("" for a food slip), issuedDate, issuedTime, type, documents, edited, version, roomNumber, roomType, persons, guest {name, phone, address, gstin}, checkInDate, checkInTime, checkOutDate, checkOutTime, sections` (amounts before GST; a line may have its own `gstRate`, and discount lines have negative amounts, as in phase 10).
+  - `type: NONE` check-outs are left out. Check-outs from before phase 11 (or from the older app) with a number show as `GENERATED` / `["combined"]` from the stay's figures.
+  - Always the latest saved version. `to` before `from` is 400 `INVALID_RANGE`.
+- `PUT /bills/:stayId` (admin, manager; staff get 403): body `{ guest, persons, checkInDate, checkInTime, checkOutDate, checkOutTime, documents, sections }`. Response: the bill as in `GET /bills`.
+  - Saved as a new version with who and when; the bill as first issued is kept; `edited` is true from the first save. The invoice number never changes (`invoiceNo` in the body is 400), and the counter never moves.
+  - Only the bill record changes: not the stay, folio, payments, day book, reports, customer or credit.
+  - 400: `BILL_EMPTY` (no lines), `BILL_SECTION_REPEATED`, `CHECKOUT_BEFORE_CHECKIN`, `VALIDATION_ERROR` (empty description, negative qty or GST rate, a GSTIN that isn't empty or 15 characters). Discount lines may have a negative rate and amount. 404: no bill for the stay (none issued, `NONE`, or not checked out).
+- `GET /stays/:id/invoice` returns the latest saved version too (header and sections), with `edited`.

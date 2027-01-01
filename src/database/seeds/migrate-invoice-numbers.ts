@@ -21,6 +21,13 @@ import { SeedModule } from './seed.module';
 // 4. Lists, in invoice-numbers-report.csv, every numbered stay that was neither printed
 //    nor checked out (a number given too early), and any number the counter skipped.
 //    These are only reported: no number is changed, reused or deleted.
+// 5. Phase 11 (numbers only at check-out): gives every stay cancelledInvoiceNos = [] where
+//    missing, builds the issued_bills index, and lists every stay still checked in that
+//    holds a number. The new app's check-out cancels that number (kept on the stay with
+//    who and when, never reused) and gives a new one only if a bill is made.
+// 6. Phase 12 (bill history): gives issued bills versions = [], edited = false and
+//    origin = CHECKOUT where missing, builds the bills_by_date index, and counts the
+//    numbered check-outs from before phase 11 that Bill history builds from the stay.
 // Safe to run again; nothing else changes.
 const log = new Logger('Migrate');
 
@@ -34,7 +41,22 @@ async function main() {
       const res = await stays.updateMany({ [field]: { $exists: false } }, { $set: { [field]: null } }).setOptions({ withDeleted: true });
       changed += res.modifiedCount;
     }
+    changed += (await stays.updateMany({ cancelledInvoiceNos: { $exists: false } }, { $set: { cancelledInvoiceNos: [] } }).setOptions({ withDeleted: true })).modifiedCount;
     log.log(`Stays given the new fields: ${changed} updates`);
+    await stays.db.collection('issued_bills').createIndex(
+      { stayId: 1 },
+      { unique: true, name: 'one_issued_bill_per_stay', partialFilterExpression: { deletedAt: { $type: 'null' } } },
+    );
+    log.log('Unique index one_issued_bill_per_stay is in place');
+    const issuedBills = stays.db.collection('issued_bills');
+    let filled = 0;
+    for (const [field, value] of [['versions', []], ['edited', false], ['origin', 'CHECKOUT'], ['header', null], ['issuedTime', null]] as const) {
+      filled += (await issuedBills.updateMany({ [field]: { $exists: false } }, { $set: { [field]: value } })).modifiedCount;
+    }
+    await issuedBills.createIndex({ businessDate: -1, type: 1 }, { name: 'bills_by_date' });
+    const recordedStays = await issuedBills.distinct('stayId');
+    const older = await stays.countDocuments({ status: StayStatus.CHECKED_OUT, invoiceNo: { $type: 'string' }, _id: { $nin: recordedStays } });
+    log.log(`Issued bills given the new fields: ${filled} updates; index bills_by_date in place. Numbered check-outs shown in Bill history from their stay figures: ${older}.`);
     await stays.collection.createIndex(
       { invoiceNo: 1 },
       { unique: true, name: 'one_invoice_number', partialFilterExpression: { invoiceNo: { $type: 'string' } } },
@@ -42,6 +64,8 @@ async function main() {
     log.log('Unique index one_invoice_number is in place');
     const numbered = await stays.countDocuments({ invoiceNo: { $type: 'string' } }).setOptions({ withDeleted: true });
     const inHouse = await stays.countDocuments({ status: StayStatus.IN_HOUSE, invoiceNo: null });
+    const inHouseNumbered = await stays.countDocuments({ status: StayStatus.IN_HOUSE, invoiceNo: { $type: 'string' } });
+    log.log(`In-house stays holding a number from the old print buttons: ${inHouseNumbered} (cancelled at their check-out by the new app).`);
     const counter = await counters.findOne({ key: 'stay-invoice-no' }).lean();
     log.log(`Stays with a number: ${numbered}. In-house stays waiting for one: ${inHouse}.`);
     log.log(`Next invoice number: MTH-${String((counter?.seq ?? 0) + 1).padStart(6, '0')}`);
@@ -57,20 +81,31 @@ async function main() {
     let early = 0;
     for (const s of numberedStays) {
       const wasPrinted = printed.has(String(s._id));
-      const checkedOut = s.status === StayStatus.CHECKED_OUT;
-      if (wasPrinted || checkedOut) continue;
+      if (s.status === StayStatus.CHECKED_OUT) continue;
+      if (s.status === StayStatus.CANCELLED && wasPrinted) continue;
       early++;
-      const finding = s.status === StayStatus.CANCELLED ? 'Deleted stay: number cancelled' : 'In house, never printed: number given too early';
-      rows.push([s.invoiceNo, String(s._id), numberOf.get(String(s.roomId)) ?? '', s.guestName, s.checkIn, s.status, 'no', s.invoiceNoSource ?? 'unknown (before tracking)', s.invoiceNoAt ? s.invoiceNoAt.toISOString() : '', finding].map(csv).join(','));
+      const finding =
+        s.status === StayStatus.CANCELLED
+          ? 'Deleted stay: number cancelled'
+          : `In house with a number (${wasPrinted ? 'bill printed' : 'never printed'}): the new app's check-out cancels it and gives a new one only if a bill is made`;
+      rows.push([s.invoiceNo, String(s._id), numberOf.get(String(s.roomId)) ?? '', s.guestName, s.checkIn, s.status, wasPrinted ? 'yes' : 'no', s.invoiceNoSource ?? 'unknown (before tracking)', s.invoiceNoAt ? s.invoiceNoAt.toISOString() : '', finding].map(csv).join(','));
     }
     // Numbers the counter gave out that no stay holds.
     const held = new Set(numberedStays.map((s) => s.invoiceNo));
+    // Numbers cancelled at check-out (phase 11) are accounted for: listed, never reused.
+    const replaced = await stays.find({ 'cancelledInvoiceNos.0': { $exists: true } }).setOptions({ withDeleted: true }).lean();
+    for (const s of replaced) {
+      for (const c of s.cancelledInvoiceNos ?? []) {
+        held.add(c.invoiceNo);
+        rows.push([c.invoiceNo, String(s._id), numberOf.get(String(s.roomId)) ?? '', s.guestName, s.checkIn, s.status, '', '', c.cancelledAt.toISOString(), `Cancelled at check-out (replaced by ${s.invoiceNo ?? 'no number'})`].map(csv).join(','));
+      }
+    }
     for (let n = 1; n <= (counter?.seq ?? 0); n++) {
       const no = `MTH-${String(n).padStart(6, '0')}`;
       if (!held.has(no)) rows.push([no, '', '', '', '', '', '', '', '', 'Missing: no stay holds this number'].map(csv).join(','));
     }
     writeFileSync('invoice-numbers-report.csv', rows.join('\n') + '\n');
-    log.log(`Numbered but neither printed nor checked out: ${early}. Missing numbers: ${rows.length - 1 - early}. Listed in invoice-numbers-report.csv; nothing was changed.`);
+    log.log(`Numbered and not checked out (in house or deleted): ${early}. Other rows (cancelled at check-out, missing numbers): ${rows.length - 1 - early}. Listed in invoice-numbers-report.csv; nothing was changed.`);
   } finally {
     await app.close();
   }

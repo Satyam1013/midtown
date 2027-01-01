@@ -8,6 +8,7 @@ import { FolioLine, FolioSource } from '../folio/schemas/folio-line.schema';
 import { Room } from '../rooms/schemas/room.schema';
 import { RoomShift } from './schemas/room-shift.schema';
 import { StayGuest } from './schemas/stay-guest.schema';
+import { StayStatus } from './schemas/stay.schema';
 
 /**
  * The four stamps the apps read. Older stays fall back to: check-in date →
@@ -85,7 +86,8 @@ export class StayViewService {
         guestGstin: stay.guestGstin ?? null,
         // nights is what is billed; bookedNights the original when the stay was shortened.
         bookedNights: stay.bookedNights ?? null,
-        invoiceNo: stay.invoiceNo ?? null,
+        // A stay still checked in has no number yet: one is given only at check-out.
+        invoiceNo: stay.status === StayStatus.IN_HOUSE ? null : (stay.invoiceNo ?? null),
         bookedCheckOutDate: stay.bookedCheckOutDate ?? null,
         ...stayStamps(stay, (d) => this.dates.nowTime(d)),
         guests: stay.guests ?? 1,

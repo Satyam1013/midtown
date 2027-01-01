@@ -10,7 +10,7 @@ const rooms: Record<string, string> = {};
 
 beforeAll(async () => {
   ctx = await bootApp();
-  for (const number of ['991', '992', '993', '994']) {
+  for (const number of ['991', '992', '993', '994', '995']) {
     rooms[number] = (await ctx.api().post(`${V1}/rooms`).set(bearer(ctx.token.ADMIN))
       .send({ number, floor: 9, category: 'AC', roomType: 'AC Deluxe', singleRate: '1000.00', doubleRate: '1300.00' }).expect(201)).body.data.id;
   }
@@ -136,22 +136,58 @@ describe('GET /stays/:id/invoice', () => {
   });
 });
 
-describe('Manual bills use the stay number', () => {
-  it('two manual prints show the same MTH number as the real bill; prints never change it or the counter', async () => {
+describe('Manual bill at check-out (phase 11)', () => {
+  it('changes no money figures and downloads again exactly as issued', async () => {
     const stay = await checkIn('993', '9771000003', 1);
-    const no = (await ctx.api().post(`${V1}/stays/${stay.id}/invoice-number`).set(staff()).expect(200)).body.data.invoiceNo;
-    expect(no).toMatch(/^MTH-\d{6}$/);
-    const c = await counter();
-    const print = async () =>
-      (await ctx.api().post(`${V1}/stays/${stay.id}/bill-prints`).set(staff())
-        .send({ type: 'MANUAL', which: 'combined', amounts: { stay: '1300.00' }, actualAmounts: { stay: '1300.00' } }).expect(201)).body.data;
-    const [a, b] = [await print(), await print()];
-    expect([a.invoiceNo, b.invoiceNo]).toEqual([no, no]);
-    expect(await counter()).toBe(c);
-    expect((await invoice(stay.id)).invoiceNo).toBe(no);
-    const out = (await ctx.api().post(`${V1}/stays/${stay.id}/checkout`).set(staff()).send({ payments: [{ mode: 'CASH', amount: '1300.00', time: '10:00' }] }).expect(200)).body.data;
-    expect(out.invoiceNo).toBe(no);
-    expect(await counter()).toBe(c);
+    await ctx.api().put(`${V1}/stays/${stay.id}/bill-tax`).set(mgr()).send({ rates: { stay: 5, food: 0, other: 0 } }).expect(200);
+    const real = (await ctx.api().get(`${V1}/stays/${stay.id}/bill`).set(staff()).expect(200)).body.data;
+    expect(real.total).toBe('1365.00'); // 1300 + 5%
+
+    // Staff typed a different room amount on the manual bill.
+    const sections = [{ key: 'stay', gstRate: 5, lines: [{ description: 'Room tariff (typed)', qty: 1, rate: 999, amount: 999 }] }];
+    const c0 = await counter();
+    const out = (await ctx.api().post(`${V1}/stays/${stay.id}/checkout`).set(staff()).send({
+      payments: [{ mode: 'CASH', amount: '1365.00', time: '23:50' }],
+      checkOutTime: '23:50',
+      invoice: { generate: true, type: 'MANUAL', documents: ['combined'], sections },
+    }).expect(200)).body.data;
+    expect(out.invoiceNo).toBe(`MTH-${String(c0 + 1).padStart(6, '0')}`);
+
+    // Money: the server's own figures, untouched by the typed bill.
+    expect(out.settlement).toMatchObject({ amount: 1365, billTotal: 1365 });
+    expect(out.folioBalance).toBe('0.00');
+    const after = (await ctx.api().get(`${V1}/stays/${stay.id}/bill`).set(staff()).expect(200)).body.data;
+    expect([after.total, after.paid, after.balance]).toEqual(['1365.00', '1365.00', '0.00']);
+    const entries = (await ctx.model('DayRegisterEntry').find({ stayId: stay.id }).lean()) as any[];
+    expect(entries.map((e) => e.amount.toString())).toEqual(['1365.00']);
+    const customer = (await ctx.model('Customer').findById(((await ctx.model('Stay').findById(stay.id).lean()) as any).customerId).lean()) as any;
+    expect(Number(customer.totalSpent.toString())).toBe(1365);
+
+    // Stored with the real figures beside it.
+    const issued = (await ctx.model('IssuedBill').findOne({ stayId: stay.id }).lean()) as any;
+    expect(issued).toMatchObject({ type: 'MANUAL', documents: ['combined'], invoiceNo: out.invoiceNo, sections, issuedTotal: 1048.95, actualTotal: 1365, difference: -316.05 });
+    expect(issued.actualSections[0]).toMatchObject({ key: 'stay', gstRate: 5, lines: [expect.objectContaining({ amount: 1300 })] });
+    expect(issued.userId).toBeTruthy();
+
+    // Downloads again as issued; the number and counter don't move.
+    for (let i = 0; i < 3; i++) {
+      const inv = await invoice(stay.id);
+      expect(inv).toMatchObject({ invoiceNo: out.invoiceNo, billType: 'MANUAL', documents: ['combined'], sections, total: 1365 });
+    }
+    expect(await counter()).toBe(c0 + 1);
+
+    // The manual-bills report lists it against the real total.
+    const report = (await ctx.api().get(`${V1}/reports/manual-bills`).query({ date: ctx.today }).set(mgr()).expect(200)).body.data;
+    expect(report.rows).toContainEqual(expect.arrayContaining(['993', 'Guest 993', out.invoiceNo, 'combined', 1365, 1048.95, -316.05]));
+  });
+
+  it('NONE keeps the actual figures on download, with no number', async () => {
+    const stay = await checkIn('995', '9771000005', 1);
+    await ctx.api().post(`${V1}/stays/${stay.id}/checkout`).set(staff()).send({
+      payments: [{ mode: 'CASH', amount: '1300.00', time: '23:50' }], checkOutTime: '23:50', invoice: { generate: false, type: 'NONE', documents: [], sections: [] },
+    }).expect(200);
+    const inv = await invoice(stay.id);
+    expect(inv).toMatchObject({ invoiceNo: '', billType: null, sections: [{ key: 'stay', gstRate: 0, lines: [expect.objectContaining({ amount: 1300 })] }] });
   });
 });
 

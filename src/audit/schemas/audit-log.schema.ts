@@ -35,6 +35,12 @@ export enum AuditAction {
   KOT_BILL_ADJUSTMENT = 'KOT_BILL_ADJUSTMENT',
   /** A stay was given its invoice number (on print or at check-out). */
   INVOICE_NUMBER = 'INVOICE_NUMBER',
+  /** A number given before check-out (old print buttons), cancelled at check-out and never reused. */
+  INVOICE_NUMBER_CANCELLED = 'INVOICE_NUMBER_CANCELLED',
+  /** The bill chosen at check-out (issued_bills). */
+  BILL_ISSUED = 'BILL_ISSUED',
+  /** A correction saved to an issued bill (PUT /bills/:stayId): a new version, money untouched. */
+  BILL_EDITED = 'BILL_EDITED',
   BOOKING_NO_SHOW = 'BOOKING_NO_SHOW',
   WITHDRAW = 'WITHDRAW',
   LAUNDRY_ORDER = 'LAUNDRY_ORDER',

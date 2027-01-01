@@ -36,14 +36,15 @@ import {
   ServiceRequestKey,
   ServiceRequestStatus,
 } from '../service-requests/schemas/service-request.schema';
-import { AddGuestDto, AdjustmentKind, CheckInDto, CheckoutAdjustmentDto, CheckOutDto, RemoveGuestDto, ShiftRoomDto, StayPaymentDto, StayPaymentKind, UpdateStayDto } from './dto/stay.dto';
+import { AddGuestDto, AdjustmentKind, CheckInDto, CheckoutAdjustmentDto, CheckoutInvoiceDto, CheckOutDto, RemoveGuestDto, ShiftRoomDto, StayPaymentDto, StayPaymentKind, UpdateStayDto } from './dto/stay.dto';
 import { RoomShift, ShiftKind } from './schemas/room-shift.schema';
 import { StayGuest, StayGuestDocument } from './schemas/stay-guest.schema';
 import { CustomersService } from '../customers/customers.service';
 import { CustomerCreditService } from '../customers/customer-credit.service';
 import { Stay, StayDocument, StayStatus } from './schemas/stay.schema';
 import { primaryGuestId, StayViewService, stayStamps } from './stay-view.service';
-import { StayBillService } from './stay-bill.service';
+import { headerOf, invoiceAppTotal, StayBillService } from './stay-bill.service';
+import { IssuedBill } from './schemas/issued-bill.schema';
 import { CounterService } from '../database/counter.service';
 
 /** Payments through "Edit stay" this soon before check-out count as part of it. */
@@ -97,6 +98,7 @@ export class StaysService {
     private readonly bills: StayBillService,
     private readonly creditLedger: CustomerCreditService,
     @InjectModel(Settlement.name) private readonly settlements: Model<Settlement>,
+    @InjectModel(IssuedBill.name) private readonly issuedBills: Model<IssuedBill>,
     @InjectModel(DayRegisterEntry.name) private readonly entries: Model<DayRegisterEntry>,
     @InjectModel(Kot.name) private readonly kots: Model<Kot>,
     @InjectModel(Customer.name) private readonly customerModel: Model<Customer>,
@@ -963,14 +965,25 @@ export class StaysService {
     const fy = this.gst.financialYear(businessDate);
     stay.billNo = StayBillService.format(this.gst.settings.billPrefix, fy, await this.counters.next(`bill:${fy}`, session));
     stay.billDate = businessDate;
-    // Kept if the bill was printed (and numbered) before; otherwise the next one.
-    if (!stay.invoiceNo) {
-      stay.invoiceNo = await this.nextInvoiceNo(session);
-      stay.invoiceNoAt = new Date();
-      stay.invoiceNoSource = 'CHECKOUT';
-      await this.audit.record(AuditAction.INVOICE_NUMBER, stay._id, userObjectId(user), { invoiceNo: stay.invoiceNo, source: 'CHECKOUT' }, session, businessDate);
+    const invoice = dto.invoice;
+    if (invoice) {
+      if (invoice.type === 'NONE' && invoice.generate) throw badRequest('INVOICE_INVALID', 'A check-out with no bill gets no invoice number: send generate false');
+      // A number given before check-out (old print buttons) is not reused: it is cancelled for good.
+      if (stay.invoiceNo) {
+        const old = stay.invoiceNo;
+        stay.cancelledInvoiceNos.push({ invoiceNo: old, cancelledAt: new Date(), cancelledByUserId: userObjectId(user), reason: 'Given before check-out; replaced at check-out' });
+        stay.invoiceNo = null;
+        stay.invoiceNoAt = null;
+        stay.invoiceNoSource = null;
+        await this.audit.record(AuditAction.INVOICE_NUMBER_CANCELLED, stay._id, userObjectId(user), { invoiceNo: old, reason: 'Given before check-out; replaced at check-out' }, session, businessDate);
+      }
+      if (invoice.generate) await this.giveInvoiceNo(stay, user, session, businessDate);
+    } else if (!stay.invoiceNo) {
+      // Older apps (no `invoice`): as before, a number printed earlier is kept, else the next one.
+      await this.giveInvoiceNo(stay, user, session, businessDate);
     }
     await stay.save({ session });
+    if (invoice) await this.recordIssuedBill(stay, invoice, user, businessDate, session);
     await this.audit.record(
       AuditAction.CHECKOUT,
       stay._id,
@@ -1029,25 +1042,62 @@ export class StaysService {
 
   /** The check-out as the app reads it, also used to answer a retried request. */
   /**
-   * POST /stays/:id/invoice-number: the stay's invoice number, given now if it has none.
-   * In-house and checked-out stays only. Two devices asking at once get the same number:
-   * the counter and the stay are written in one transaction, so the loser retries and finds it.
-   * The only place besides check-out that gives a number: every GET only reads it.
+   * POST /stays/:id/invoice-number (kept for older apps until they are replaced): no longer
+   * gives a number. Numbers are given only at check-out. Returns a checked-out stay's
+   * number, else null.
    */
-  async invoiceNumber(id: Types.ObjectId, user: Principal) {
-    return this.tx.run(async ({ session }) => {
-      const stay = await this.stays.findById(id).select('status invoiceNo').session(session);
-      if (!stay) throw notFound('Stay');
-      if (stay.invoiceNo) return { invoiceNo: stay.invoiceNo };
-      if (stay.status !== StayStatus.IN_HOUSE && stay.status !== StayStatus.CHECKED_OUT) {
-        throw conflict('STAY_CANCELLED', 'This stay was cancelled; it gets no invoice number');
-      }
-      const invoiceNo = await this.nextInvoiceNo(session);
-      const set = await this.stays.updateOne({ _id: id, invoiceNo: null }, { $set: { invoiceNo, invoiceNoAt: new Date(), invoiceNoSource: 'PRINT' } }, { session });
-      if (set.modifiedCount !== 1) throw conflict('INVOICE_NUMBER_CHANGED', 'The invoice number was just given; try again');
-      await this.audit.record(AuditAction.INVOICE_NUMBER, stay._id, userObjectId(user), { invoiceNo, source: 'PRINT' }, session);
-      return { invoiceNo };
-    });
+  async invoiceNumber(id: Types.ObjectId) {
+    const stay = await this.stays.findById(id).select('status invoiceNo').lean();
+    if (!stay) throw notFound('Stay');
+    return { invoiceNo: stay.status === StayStatus.CHECKED_OUT ? (stay.invoiceNo ?? null) : null };
+  }
+
+  /** The next invoice number, on the stay, inside the check-out transaction. */
+  private async giveInvoiceNo(stay: StayDocument, user: Principal, session: ClientSession, businessDate: string) {
+    stay.invoiceNo = await this.nextInvoiceNo(session);
+    stay.invoiceNoAt = new Date();
+    stay.invoiceNoSource = 'CHECKOUT';
+    await this.audit.record(AuditAction.INVOICE_NUMBER, stay._id, userObjectId(user), { invoiceNo: stay.invoiceNo, source: 'CHECKOUT' }, session, businessDate);
+  }
+
+  /**
+   * Saves the bill chosen at check-out with the server's own figures beside it. A record
+   * only: settlement, folio, register and credit use the server's figures, never these.
+   */
+  private async recordIssuedBill(stay: StayDocument, invoice: CheckoutInvoiceDto, user: Principal, businessDate: string, session: ClientSession) {
+    const actual = await this.bills.actualInvoice(stay._id, session);
+    const sections = invoice.type === 'NONE' ? [] : invoice.sections;
+    const issuedTotal = sections.length ? invoiceAppTotal({ sections }) : null;
+    const [doc] = await this.issuedBills.create(
+      [
+        {
+          stayId: stay._id,
+          invoiceNo: stay.invoiceNo ?? null,
+          type: invoice.type,
+          documents: invoice.type === 'NONE' ? [] : invoice.documents,
+          sections,
+          issuedTotal,
+          actualSections: actual.sections,
+          actualTotal: actual.total,
+          difference: issuedTotal === null ? null : Number((issuedTotal - actual.total).toFixed(2)),
+          userId: userObjectId(user),
+          businessDate,
+          issuedAt: new Date(),
+          issuedTime: this.dates.nowTime(),
+          origin: 'CHECKOUT',
+          header: headerOf(actual),
+        },
+      ],
+      { session },
+    );
+    await this.audit.record(
+      AuditAction.BILL_ISSUED,
+      stay._id,
+      userObjectId(user),
+      { issuedBillId: doc._id, invoiceNo: doc.invoiceNo, type: doc.type, documents: doc.documents, issuedTotal, actualTotal: actual.total, difference: doc.difference },
+      session,
+      businessDate,
+    );
   }
 
   /** MTH-000001, MTH-000002, …: a counter written inside the caller's transaction, so a rollback uses up no number. */

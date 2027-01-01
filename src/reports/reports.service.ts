@@ -130,19 +130,24 @@ export class ReportsService {
         return this.table('Customer receivables', date, ['Customer', 'Phone', 'Outstanding', '0-30 days', '31-60 days', '61-90 days', '90+ days', 'Oldest unpaid since'], await this.receivables(date));
       case 'payables':
         return this.table('Payables', date, ['Vendor', 'Bills', 'Outstanding', '0-30 days', '31-60 days', '61-90 days', '90+ days', 'Overdue', 'Next due'], await this.payables(date));
-      case 'manual-bills':
-        // Manual (presentation) bills printed that business day, against the real bill.
-        return this.table('Manual bills printed', date, ['Time', 'User', 'Room', 'Guest', 'Bill no', 'Printed', 'Actual total', 'Manual total', 'Difference'], await this.prints.aggregate([
-          { $match: { businessDate: date, type: 'MANUAL' } },
-          { $sort: { createdAt: 1 } },
+      case 'manual-bills': {
+        // Manual (presentation) bills that business day, against the real bill: printed
+        // before check-out (older apps, bill_prints) or chosen at check-out (issued_bills).
+        const people = [
           { $lookup: { from: 'users', localField: 'userId', foreignField: '_id', as: 'user' } },
           { $lookup: { from: 'stays', localField: 'stayId', foreignField: '_id', as: 'stay' } },
           { $set: { stay: { $first: '$stay' } } },
           { $lookup: { from: 'rooms', localField: 'stay.roomId', foreignField: '_id', as: 'room' } },
+        ];
+        const time = (field: string) => ({ $dateToString: { date: field, format: '%H:%M', timezone: 'Asia/Kolkata' } });
+        return this.table('Manual bills printed', date, ['Time', 'User', 'Room', 'Guest', 'Bill no', 'Printed', 'Actual total', 'Manual total', 'Difference'], await this.prints.aggregate([
+          { $match: { businessDate: date, type: 'MANUAL' } },
+          ...people,
           {
             $project: {
+              at: '$createdAt',
               row: [
-                { $dateToString: { date: '$createdAt', format: '%H:%M', timezone: 'Asia/Kolkata' } },
+                time('$createdAt'),
                 { $ifNull: [{ $first: '$user.name' }, ''] },
                 { $ifNull: [{ $first: '$room.number' }, ''] },
                 { $ifNull: ['$stay.guestName', ''] },
@@ -154,7 +159,35 @@ export class ReportsService {
               ],
             },
           },
+          {
+            $unionWith: {
+              coll: 'issued_bills',
+              pipeline: [
+                { $match: { businessDate: date, type: 'MANUAL', deletedAt: null } },
+                ...people,
+                {
+                  $project: {
+                    at: '$issuedAt',
+                    row: [
+                      time('$issuedAt'),
+                      { $ifNull: [{ $first: '$user.name' }, ''] },
+                      { $ifNull: [{ $first: '$room.number' }, ''] },
+                      { $ifNull: ['$stay.guestName', ''] },
+                      { $ifNull: ['$invoiceNo', ''] },
+                      { $reduce: { input: '$documents', initialValue: '', in: { $concat: ['$$value', { $cond: [{ $eq: ['$$value', ''] }, '', ', '] }, '$$this'] } } },
+                      '$actualTotal',
+                      { $ifNull: ['$issuedTotal', 0] },
+                      { $ifNull: ['$difference', 0] },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+          { $sort: { at: 1 } },
+          { $project: { row: 1 } },
         ]));
+      }
       case 'online':
         return this.table('Online food orders', date, ['Platform', 'Order ID', 'Time', 'Items', 'Order value', 'Status'], await this.online.aggregate([
           { $match: { businessDate: date } },

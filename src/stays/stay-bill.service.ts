@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { ClientSession, Model, Types } from 'mongoose';
 import { AuditService } from '../audit/audit.service';
 import { AuditAction } from '../audit/schemas/audit-log.schema';
 import { conflict, notFound } from '../common/errors';
@@ -19,6 +19,7 @@ import { RoomType } from '../room-types/schemas/room-type.schema';
 import { Room } from '../rooms/schemas/room.schema';
 import { BillPrintDto, BillTaxDto } from './dto/stay.dto';
 import { BillPrint, BillSectionAmounts } from './schemas/bill-print.schema';
+import { BillGuest, BillHeader, IssuedBill, latestBill } from './schemas/issued-bill.schema';
 import { Stay, StayStatus } from './schemas/stay.schema';
 import { billTaxView, StayViewService } from './stay-view.service';
 
@@ -50,6 +51,20 @@ export function invoiceAppTotal(inv: { sections: { gstRate: number; lines: { amo
   return Number(total.toFixed(2));
 }
 
+/** The bill header (room, guest, stamps) from GET /stays/:id/invoice figures. */
+export function headerOf(inv: { roomNumber: string; roomType: string; persons: number; guest: BillGuest; checkInDate: string; checkInTime: string; checkOutDate: string; checkOutTime: string }): BillHeader {
+  return {
+    roomNumber: inv.roomNumber,
+    roomType: inv.roomType,
+    persons: inv.persons,
+    guest: { name: inv.guest.name, phone: inv.guest.phone, address: inv.guest.address, gstin: inv.guest.gstin },
+    checkInDate: inv.checkInDate,
+    checkInTime: inv.checkInTime,
+    checkOutDate: inv.checkOutDate,
+    checkOutTime: inv.checkOutTime,
+  };
+}
+
 type BillItem = { description: string; qty: number; rate: string; amount: string; gstRate: number | null };
 
 /** The guest bill, built from the folio: sections, CGST/SGST, payments and balance. */
@@ -63,6 +78,7 @@ export class StayBillService {
     @InjectModel(Room.name) private readonly rooms: Model<Room>,
     @InjectModel(RoomType.name) private readonly types: Model<RoomType>,
     @InjectModel(BillPrint.name) private readonly prints: Model<BillPrint>,
+    @InjectModel(IssuedBill.name) private readonly issued: Model<IssuedBill>,
     private readonly view: StayViewService,
     private readonly folioService: FolioService,
     private readonly gst: GstService,
@@ -81,17 +97,19 @@ export class StayBillService {
     return (await this.assemble(stayId)).bill;
   }
 
-  private async assemble(stayId: Types.ObjectId, opts: { withDeleted?: boolean; foodTime?: boolean } = {}) {
-    const stay = await this.stays.findById(stayId).setOptions({ withDeleted: !!opts.withDeleted }).lean();
+  /** `session`: read inside the caller's transaction (check-out), so its own writes are seen. */
+  private async assemble(stayId: Types.ObjectId, opts: { withDeleted?: boolean; foodTime?: boolean; session?: ClientSession } = {}) {
+    const session = opts.session ?? null;
+    const stay = await this.stays.findById(stayId).setOptions({ withDeleted: !!opts.withDeleted }).session(session).lean();
     if (!stay) throw notFound('Stay');
+    // Room segments, shifts and guests: check-out doesn't change them, so committed data is enough.
     const [decorated] = await this.view.decorate([stay]);
-    const lines = await this.folio.find({ stayId }).sort({ createdAt: 1 }).lean();
+    const lines = await this.folio.find({ stayId }).sort({ createdAt: 1 }).session(session).lean();
     const kotIds = lines.map((l) => l.kotId).filter(Boolean);
-    const [kots, entries, room] = await Promise.all([
-      this.kots.find({ _id: { $in: kotIds } }).lean(),
-      this.entries.find({ _id: { $in: lines.map((l) => l.entryId).filter(Boolean) } }).lean(),
-      this.rooms.findById(stay.roomId).select('number roomTypeId').setOptions({ withDeleted: true }).lean(),
-    ]);
+    // One at a time: a transaction's session can't run queries in parallel.
+    const kots = await this.kots.find({ _id: { $in: kotIds } }).session(session).lean();
+    const entries = await this.entries.find({ _id: { $in: lines.map((l) => l.entryId).filter(Boolean) } }).session(session).lean();
+    const room = await this.rooms.findById(stay.roomId).select('number roomTypeId').setOptions({ withDeleted: true }).session(session).lean();
     const kotOf = new Map(kots.map((k) => [String(k._id), k]));
     const entryOf = new Map(entries.map((e) => [String(e._id), e]));
     const s = this.gst.settings;
@@ -214,8 +232,19 @@ export class StayBillService {
    * line's own gstRate when it has one (discounts are not taxed: GST is on the charges).
    */
   async invoice(stayId: Types.ObjectId) {
-    const { stay, room, bill, taxInside } = await this.assemble(stayId, { withDeleted: true, foodTime: true });
-    const type = room?.roomTypeId ? await this.types.findById(room.roomTypeId).select('name').setOptions({ withDeleted: true }).lean() : null;
+    const inv = await this.actualInvoice(stayId);
+    // A checked-out stay's bill as issued (a manual bill downloads again as it was typed).
+    // Its latest saved version (PUT /bills/:stayId), so Day Book and Bill history download the same bill.
+    const issued = inv.status === StayStatus.CHECKED_OUT ? await this.issued.findOne({ stayId }).lean() : null;
+    if (!issued || issued.type === 'NONE') return inv;
+    const latest = latestBill(issued, headerOf(inv));
+    return { ...inv, ...latest.header, billType: issued.type, documents: latest.documents, sections: latest.sections, edited: !!issued.edited };
+  }
+
+  /** The server's own figures as an invoice; inside a transaction when `session` is given. */
+  async actualInvoice(stayId: Types.ObjectId, session?: ClientSession) {
+    const { stay, room, bill, taxInside } = await this.assemble(stayId, { withDeleted: true, foodTime: true, session });
+    const type = room?.roomTypeId ? await this.types.findById(room.roomTypeId).select('name').setOptions({ withDeleted: true }).session(session ?? null).lean() : null;
     const num = (x: string) => Number(x);
     const sections = bill.sections.map((sec) => {
       const inside = taxInside[sec.key as GstSection];
@@ -251,6 +280,9 @@ export class StayBillService {
       sections: sections.filter((x) => x.lines.length),
       /** The bill total, to check against what the app adds up. */
       total: num(bill.total),
+      billType: null as string | null,
+      documents: [] as string[],
+      edited: false,
     };
   }
 

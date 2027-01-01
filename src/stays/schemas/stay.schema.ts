@@ -135,7 +135,7 @@ export class Stay {
 
   /**
    * Invoice number, MTH-000001 onwards: given once, when the bill is first printed
-   * (POST /stays/:id/invoice-number) or at check-out, and never changed or reused.
+   * at check-out only (older stays may have one from POST /stays/:id/invoice-number), never reused.
    */
   @Prop({ type: String, default: null })
   invoiceNo: string | null;
@@ -153,6 +153,16 @@ export class Stay {
 
   @Prop({ type: Types.ObjectId, default: null })
   invoiceCancelledByUserId: Types.ObjectId | null;
+
+  /**
+   * Numbers this stay held and lost: given before check-out by the old print buttons and
+   * replaced at a check-out that chose its bill. Cancelled for good, never given again.
+   */
+  @Prop({
+    type: [{ invoiceNo: { type: String, required: true }, cancelledAt: { type: Date, required: true }, cancelledByUserId: { type: Types.ObjectId, required: true }, reason: { type: String, default: '' }, _id: false }],
+    default: [],
+  })
+  cancelledInvoiceNos: { invoiceNo: string; cancelledAt: Date; cancelledByUserId: Types.ObjectId; reason: string }[];
 
   /** Sequential bill number, e.g. MTH/2026-27/00123, given once at check-out. */
   @Prop({ type: String, default: null })
